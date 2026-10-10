@@ -8,6 +8,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -72,7 +74,9 @@ fun HomeScreen(viewModel: RadioViewModel) {
                 station = currentStation!!,
                 isPlaying = isPlaying,
                 isLoading = isLoading,
-                onTogglePlayPause = { viewModel.togglePlayPause() }
+                onPrevious = { viewModel.playPreviousStation() },
+                onTogglePlayPause = { viewModel.togglePlayPause() },
+                onNext = { viewModel.playNextStation() }
             )
         }
 
@@ -118,7 +122,9 @@ private fun PlayerBar(
     station: Station,
     isPlaying: Boolean,
     isLoading: Boolean,
-    onTogglePlayPause: () -> Unit
+    onPrevious: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -127,7 +133,7 @@ private fun PlayerBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -147,18 +153,50 @@ private fun PlayerBar(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(modifier = Modifier.width(16.dp))
-            if (isLoading) {
-                CircularProgressIndicator(modifier = Modifier.size(44.dp), strokeWidth = 4.dp)
-            } else {
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 IconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier.size(56.dp)
+                    onClick = onPrevious,
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pausar" else "Reproducir",
-                        modifier = Modifier.size(48.dp)
+                        imageVector = Icons.Default.SkipPrevious,
+                        contentDescription = "Emisora anterior (-)",
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+
+                if (isLoading) {
+                    Box(
+                        modifier = Modifier.size(56.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
+                    }
+                } else {
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pausar" else "Reproducir",
+                            modifier = Modifier.size(44.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onNext,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SkipNext,
+                        contentDescription = "Siguiente emisora (+)",
+                        modifier = Modifier.size(36.dp)
                     )
                 }
             }

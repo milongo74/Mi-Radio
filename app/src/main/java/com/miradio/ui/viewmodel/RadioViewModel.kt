@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -80,6 +81,15 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                     _isLoading.value = false
                     _isPlaying.value = false
                 }
+
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    val uuid = mediaItem?.mediaId
+                    if (!uuid.isNullOrBlank()) {
+                        _stations.value.find { it.stationuuid == uuid }?.let { station ->
+                            _currentStation.value = station
+                        }
+                    }
+                }
             })
 
             pendingStation?.let { station ->
@@ -109,10 +119,38 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 _isLoading.value = false
                 return@launch
             }
-            controller.setMediaItem(MediaItem.fromUri(streamUrl))
+            val mediaItem = MediaItem.Builder()
+                .setMediaId(station.stationuuid)
+                .setUri(streamUrl)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(station.name)
+                        .setArtist(station.country.ifBlank { "Mi Radio" })
+                        .build()
+                )
+                .build()
+            controller.setMediaItem(mediaItem)
             controller.prepare()
             controller.play()
         }
+    }
+
+    fun playNextStation() {
+        val list = _stations.value
+        if (list.isEmpty()) return
+        val currentUuid = _currentStation.value?.stationuuid
+        val currentIndex = list.indexOfFirst { it.stationuuid == currentUuid }
+        val nextIndex = if (currentIndex == -1 || currentIndex >= list.size - 1) 0 else currentIndex + 1
+        playStation(list[nextIndex])
+    }
+
+    fun playPreviousStation() {
+        val list = _stations.value
+        if (list.isEmpty()) return
+        val currentUuid = _currentStation.value?.stationuuid
+        val currentIndex = list.indexOfFirst { it.stationuuid == currentUuid }
+        val prevIndex = if (currentIndex <= 0) list.size - 1 else currentIndex - 1
+        playStation(list[prevIndex])
     }
 
     fun togglePlayPause() {
