@@ -1,0 +1,209 @@
+package com.miradio.ui.viewmodel
+
+import android.app.Application
+import android.content.ComponentName
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.miradio.RadioApp
+import com.miradio.data.model.Station
+import com.miradio.data.model.StationBackup
+import com.miradio.data.stream.StationStreamOverrides
+import com.miradio.data.stream.StreamResolver
+import com.miradio.service.RadioService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
+
+class RadioViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = (application as RadioApp).repository
+
+    private val _stations = MutableStateFlow<List<Station>>(emptyList())
+    val stations: StateFlow<List<Station>> = _stations.asStateFlow()
+
+    private val _currentStation = MutableStateFlow<Station?>(null)
+    val currentStation: StateFlow<Station?> = _currentStation.asStateFlow()
+
+    private val _isPlaying = MutableStateFlow(false)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _isLoading = MutableStateFlow(false)
+    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
+
+    private var mediaController: MediaController? = null
+    private var pendingStation: Station? = null
+
+    init {
+        viewModelScope.launch {
+            repository.allStations.collect { _stations.value = it }
+        }
+        initMediaController()
+    }
+
+    private fun initMediaController() {
+        val app = getApplication<Application>()
+        val serviceComponent = ComponentName(app, RadioService::class.java)
+        val sessionToken = SessionToken(app, serviceComponent)
+        val controllerFuture = MediaController.Builder(app, sessionToken).buildAsync()
+        val executor = Executors.newSingleThreadExecutor()
+
+        controllerFuture.addListener({
+            val controller = controllerFuture.get()
+            mediaController = controller
+            controller.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    _isPlaying.value = isPlaying
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    _isLoading.value = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_IDLE) {
+                        _isPlaying.value = false
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    _error.value = "Error de reproducción"
+                    _isLoading.value = false
+                    _isPlaying.value = false
+                }
+            })
+
+            pendingStation?.let { station ->
+                pendingStation = null
+                playStation(station)
+            }
+        }, executor)
+    }
+
+    fun playStation(station: Station) {
+        _currentStation.value = station
+        _error.value = null
+
+        val controller = mediaController
+        if (controller == null) {
+            pendingStation = station
+            return
+        }
+
+        viewModelScope.launch {
+            _isLoading.value = true
+            val originalUrl = station.url_resolved.ifBlank { station.url }
+            val overriddenUrl = StationStreamOverrides.getStreamUrl(originalUrl, station.stationuuid)
+            val streamUrl = StreamResolver.resolve(overriddenUrl)
+            if (streamUrl.isBlank()) {
+                _error.value = "No se pudo obtener el stream"
+                _isLoading.value = false
+                return@launch
+            }
+            controller.setMediaItem(MediaItem.fromUri(streamUrl))
+            controller.prepare()
+            controller.play()
+        }
+    }
+
+    fun togglePlayPause() {
+        mediaController?.let { controller ->
+            if (controller.isPlaying) {
+                controller.pause()
+            } else {
+                if (_currentStation.value != null) {
+                    controller.play()
+                }
+            }
+        }
+    }
+
+    fun stopPlayback() {
+        mediaController?.let { controller ->
+            controller.stop()
+            controller.clearMediaItems()
+        }
+        _currentStation.value = null
+        _isPlaying.value = false
+        _isLoading.value = false
+        _error.value = null
+    }
+
+    suspend fun searchStations(query: String): List<Station> {
+        return if (query.isBlank()) {
+            repository.getTopStations()
+        } else {
+            repository.searchStations(name = query)
+        }
+    }
+
+    fun saveStation(station: Station) {
+        viewModelScope.launch {
+            repository.addStation(station)
+        }
+    }
+
+    fun removeStation(station: Station) {
+        viewModelScope.launch {
+            repository.removeStation(station)
+        }
+    }
+
+    fun toggleFavorite(station: Station) {
+        viewModelScope.launch {
+            repository.setFavorite(station.stationuuid, !station.isFavorite)
+        }
+    }
+
+    fun isStationSaved(stationUuid: String): Boolean {
+        return _stations.value.any { it.stationuuid == stationUuid }
+    }
+
+    fun exportBackupJson(): String {
+        return StationBackup.toJson(_stations.value)
+    }
+
+    suspend fun writeBackup(uri: Uri, json: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(json.toByteArray(Charsets.UTF_8))
+            }
+        }.isSuccess
+    }
+
+    suspend fun readBackup(uri: Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            getApplication<Application>().contentResolver.openInputStream(uri)?.use { ins ->
+                ins.readBytes().toString(Charsets.UTF_8)
+            }
+        }.getOrNull()
+    }
+
+    fun importBackup(json: String, onResult: (Boolean, String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val backup = runCatching { StationBackup.fromJson(json) }
+                .getOrNull()
+                ?.takeIf { it.app == "MiRadio" && it.stations.isNotEmpty() }
+            if (backup == null) {
+                withContext(Dispatchers.Main) {
+                    onResult(false, "Archivo no válido")
+                }
+                return@launch
+            }
+            val count = backup.stations.size
+            repository.replaceAll(backup.stations)
+            withContext(Dispatchers.Main) {
+                onResult(true, "Importadas $count emisoras")
+            }
+        }
+    }
+}

@@ -1,0 +1,103 @@
+# Home Assistant — helpers y automatizaciones del panel radio
+# Añade esto a configuration.yaml (o usa el asistente UI para los helpers)
+
+# ── Helpers ─────────────────────────────────────────────────────────────
+
+# Selector maestro: la única fuente de verdad (HA decide todo)
+input_select:
+  radio_station:
+    name: Emisora radio
+    icon: mdi:radio
+    options:
+      - "Europa FM Vigo"
+      - "Onda Cero Vigo"
+
+# Texto para el OLED: nombre de la emisora activa (HA empuja al ESP32)
+text:
+  radio_station_name:
+    name: Nombre emisora
+    initial: "-"
+    icon: mdi:information-outline
+
+  # Texto para el OLED: estado de reproducción
+  radio_state:
+    name: Estado radio
+    initial: "stopped"
+    icon: mdi:play-circle-outline
+
+# ── Automatizaciones ─────────────────────────────────────────────────────
+
+automation:
+  # Al cambiar la emisora seleccionada → reproduce en el Home Mini
+  - id: radio_play_selected
+    alias: "Radio - Reproducir emisora seleccionada"
+    trigger:
+      - platform: state
+        entity_id: input_select.radio_station
+    action:
+      - service: text.set_value
+        target:
+          entity_id: text.radio_station_name
+        data:
+          value: "{{ trigger.to_state.state }}"
+      - condition: or
+        conditions:
+          - condition: state
+            entity_id: media_player.home_mini
+            state: paused
+          - condition: state
+            entity_id: media_player.home_mini
+            state: idle
+          - condition: state
+            entity_id: media_player.home_mini
+            state: "off"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ trigger.to_state.state == 'Europa FM Vigo' }}"
+            sequence:
+              - service: media_player.play_media
+                target:
+                  entity_id: media_player.home_mini
+                data:
+                  media_content_id: "https://atres-live.europafm.com/live/delegaciones/efm/vigo/bitrate_1.m3u8"
+                  media_content_type: "application/vnd.apple.mpegurl"
+                  # mode: queued   # si quieres encolar en vez de cortar
+          - conditions:
+              - condition: template
+                value_template: "{{ trigger.to_state.state == 'Onda Cero Vigo' }}"
+            sequence:
+              - service: media_player.play_media
+                target:
+                  entity_id: media_player.home_mini
+                data:
+                  media_content_id: "http://atres-live.ondacero.es/delegaciones/oc/vigo/master.m3u8"
+                  media_content_type: "application/vnd.apple.mpegurl"
+                  # mode: queued
+      - service: text.set_value
+        target:
+          entity_id: text.radio_state
+        data:
+          value: "playing"
+
+  # Sincroniza el estado mostrado en el OLED con el reproductor real
+  - id: radio_state_sync
+    alias: "Radio - Sincronizar estado"
+    trigger:
+      - platform: state
+        entity_id: media_player.home_mini
+    action:
+      - service: text.set_value
+        target:
+          entity_id: text.radio_state
+        data:
+          value: "{{ trigger.to_state.state }}"
+
+# ── Notas ────────────────────────────────────────────────────────────────
+# - Sustituye media_player.home_mini por la entidad real de tu Nest Mini.
+# - Compruébalo en Ajustes → Dispositivos → (reproductores multimedia).
+# - Si el HLS (.m3u8) diera problemas en el Home Mini, prueba cambiar
+#   media_content_type a "audio/mpeg" según el stream, o usa opciones
+#   de la integración Cast (enqueue_media).
+# - Opcional: al arrancar HA, manda radio_state inicial al ESP (template:
+#   se actualiza con la primera automatización al cambiar la emisora).
