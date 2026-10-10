@@ -165,9 +165,9 @@ class RadioService : MediaSessionService() {
             connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             networkCallback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (userWantsPlayback && (player?.playbackState == Player.STATE_IDLE || retryAttempt > 0)) {
-                        reconnectJob?.cancel()
-                        serviceScope.launch {
+                    serviceScope.launch {
+                        if (userWantsPlayback && (player?.playbackState == Player.STATE_IDLE || retryAttempt > 0)) {
+                            reconnectJob?.cancel()
                             delay(800) // Breve pausa para estabilizar la ruta IP tras salir del túnel
                             if (userWantsPlayback) {
                                 reconnectCurrentStation()

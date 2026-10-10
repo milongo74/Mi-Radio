@@ -18,13 +18,13 @@ import com.miradio.data.model.StationBackup
 import com.miradio.data.stream.StationStreamOverrides
 import com.miradio.data.stream.StreamResolver
 import com.miradio.service.RadioService
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.Executors
 
 class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -87,7 +87,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         val serviceComponent = ComponentName(app, RadioService::class.java)
         val sessionToken = SessionToken(app, serviceComponent)
         val controllerFuture = MediaController.Builder(app, sessionToken).buildAsync()
-        val executor = Executors.newSingleThreadExecutor()
+        val mainExecutor = ContextCompat.getMainExecutor(app)
 
         controllerFuture.addListener({
             val controller = controllerFuture.get()
@@ -134,7 +134,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 checkAutoPlay()
             }
-        }, executor)
+        }, mainExecutor)
     }
 
     fun playStation(station: Station) {
