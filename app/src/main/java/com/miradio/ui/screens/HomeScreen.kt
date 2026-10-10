@@ -81,10 +81,11 @@ fun HomeScreen(viewModel: RadioViewModel) {
         }
 
         if (error != null) {
+            val isReconnecting = error?.contains("Reconectando") == true
             Text(
                 text = error ?: "",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
+                color = if (isReconnecting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()

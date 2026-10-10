@@ -2,6 +2,7 @@ package com.miradio.ui.viewmodel
 
 import android.app.Application
 import android.content.ComponentName
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -46,12 +47,39 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     private var mediaController: MediaController? = null
     private var pendingStation: Station? = null
+    private var hasAutoPlayed = false
 
     init {
         viewModelScope.launch {
-            repository.allStations.collect { _stations.value = it }
+            repository.allStations.collect {
+                _stations.value = it
+                checkAutoPlay()
+            }
         }
         initMediaController()
+    }
+
+    private fun checkAutoPlay() {
+        if (hasAutoPlayed) return
+        val controller = mediaController ?: return
+        val list = _stations.value
+        if (list.isEmpty()) return
+
+        hasAutoPlayed = true
+        if (controller.isPlaying) {
+            val currentId = controller.currentMediaItem?.mediaId
+            if (!currentId.isNullOrBlank()) {
+                _currentStation.value = list.find { it.stationuuid == currentId }
+            }
+            return
+        }
+
+        val prefs = getApplication<Application>().getSharedPreferences("miradio_prefs", Context.MODE_PRIVATE)
+        val lastUuid = prefs.getString("last_station_uuid", null)
+        val stationToPlay = list.find { it.stationuuid == lastUuid } ?: list.firstOrNull()
+        if (stationToPlay != null) {
+            playStation(stationToPlay)
+        }
     }
 
     private fun initMediaController() {
@@ -67,18 +95,25 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             controller.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     _isPlaying.value = isPlaying
+                    if (isPlaying) {
+                        _error.value = null
+                        _isLoading.value = false
+                    }
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     _isLoading.value = playbackState == Player.STATE_BUFFERING
-                    if (playbackState == Player.STATE_IDLE) {
+                    if (playbackState == Player.STATE_READY) {
+                        _error.value = null
+                    }
+                    if (playbackState == Player.STATE_IDLE && _error.value == null) {
                         _isPlaying.value = false
                     }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    _error.value = "Error de reproducción"
-                    _isLoading.value = false
+                    _error.value = "Reconectando señal..."
+                    _isLoading.value = true
                     _isPlaying.value = false
                 }
 
@@ -92,9 +127,12 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 }
             })
 
-            pendingStation?.let { station ->
+            if (pendingStation != null) {
+                val station = pendingStation!!
                 pendingStation = null
                 playStation(station)
+            } else {
+                checkAutoPlay()
             }
         }, executor)
     }
@@ -102,6 +140,15 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     fun playStation(station: Station) {
         _currentStation.value = station
         _error.value = null
+
+        try {
+            getApplication<Application>()
+                .getSharedPreferences("miradio_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("last_station_uuid", station.stationuuid)
+                .apply()
+        } catch (_: Exception) {
+        }
 
         val controller = mediaController
         if (controller == null) {
