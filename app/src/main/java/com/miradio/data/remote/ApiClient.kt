@@ -13,20 +13,28 @@ object ApiClient {
     private const val BASE_URL = "https://all.api.radio-browser.info/"
     private const val TAG = "ApiClient"
 
-    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+    /**
+     * Cliente HTTP único compartido por toda la aplicación (Radio Browser, StreamResolver,
+     * iTunes Search API, RSS y descargas de podcasts). El logging de red solo se activa en DEBUG.
+     */
+    val sharedHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .apply {
             if (BuildConfig.DEBUG) {
-                addInterceptor(HttpLoggingInterceptor { message -> Log.d(TAG, message) }
-                    .apply { level = HttpLoggingInterceptor.Level.BASIC })
+                addInterceptor(
+                    HttpLoggingInterceptor { message -> Log.d(TAG, message) }
+                        .apply { level = HttpLoggingInterceptor.Level.BASIC }
+                )
             }
         }
         .build()
 
     private val retrofit: Retrofit = Retrofit.Builder()
         .baseUrl(BASE_URL)
-        .client(okHttpClient)
+        .client(sharedHttpClient)
         .addConverterFactory(GsonConverterFactory.create())
         .build()
 

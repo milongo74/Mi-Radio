@@ -331,6 +331,10 @@ class PodcastRepository(
         podcastDao.markEpisodeCompleted(guid)
     }
 
+    suspend fun setEpisodeCompleted(guid: String, completed: Boolean) = withContext(Dispatchers.IO) {
+        podcastDao.setEpisodeCompleted(guid, completed)
+    }
+
     /**
      * Lanza la descarga en un ámbito de aplicación (no ligado a la pantalla/ViewModel),
      * para que no se cancele al salir de la Activity.

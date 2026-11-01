@@ -15,6 +15,7 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.miradio.MainActivity
+import com.miradio.RadioApp
 
 class PodcastPlaybackService : MediaSessionService() {
 
@@ -43,7 +44,12 @@ class PodcastPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        mediaSession = MediaSession.Builder(this, PodcastForwardingPlayer(exoPlayer))
+        val coordinator = (application as? RadioApp)?.playbackCoordinator
+
+        mediaSession = MediaSession.Builder(
+            this,
+            PodcastForwardingPlayer(exoPlayer, onPlayRequested = { coordinator?.onPodcastStarted() })
+        )
             .setId("PodcastPlaybackServiceSession")
             .setCallback(PodcastSessionCallback())
             .setSessionActivity(sessionActivityPendingIntent)
@@ -127,7 +133,15 @@ class PodcastPlaybackService : MediaSessionService() {
      * Las órdenes "siguiente/anterior" que llegan por AVRCP (Bluetooth del coche) o desde la
      * notificación se traducen en saltos dentro del episodio, ya que solo hay un elemento.
      */
-    private class PodcastForwardingPlayer(player: Player) : ForwardingPlayer(player) {
+    private class PodcastForwardingPlayer(
+        player: Player,
+        private val onPlayRequested: () -> Unit
+    ) : ForwardingPlayer(player) {
+
+        override fun play() {
+            onPlayRequested()
+            super.play()
+        }
 
         override fun getAvailableCommands(): Player.Commands {
             return super.getAvailableCommands().buildUpon()

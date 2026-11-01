@@ -11,6 +11,7 @@ import androidx.media3.session.SessionToken
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata as CastMediaMetadata
+import com.google.android.gms.cast.MediaSeekOptions
 import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
@@ -18,6 +19,7 @@ import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.common.images.WebImage
 import com.google.common.util.concurrent.MoreExecutors
+import com.miradio.player.PlaybackCoordinator
 import com.miradio.podcast.data.local.EpisodeEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,10 +47,12 @@ data class PlaybackUiState(
 
 class PlayerController(
     private val context: Context,
+    private val playbackCoordinator: PlaybackCoordinator,
     private val onProgressUpdate: suspend (guid: String, positionMs: Long, durationMs: Long) -> Unit,
     private val onEpisodeCompleted: suspend (guid: String) -> Unit = {}
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val pauseForRadioHandler: () -> Unit = { onRadioPlayStarted() }
 
     private val _playbackState = MutableStateFlow(PlaybackUiState())
     val playbackState: StateFlow<PlaybackUiState> = _playbackState.asStateFlow()
@@ -145,6 +149,7 @@ class PlayerController(
     }
 
     init {
+        playbackCoordinator.registerPodcastPauseHandler(pauseForRadioHandler)
         initMediaController()
         initCastContext()
         startProgressLoop()
@@ -241,6 +246,7 @@ class PlayerController(
     }
 
     fun playEpisode(episode: EpisodeEntity) {
+        playbackCoordinator.onPodcastStarted()
         isPodcastCastActive = true
         completedGuid = null
         val savedPosition = if (_playbackState.value.currentEpisode?.guid == episode.guid) {
@@ -331,7 +337,7 @@ class PlayerController(
 
         val mediaInfo = MediaInfo.Builder(episode.audioUrl)
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
-            .setContentType("audio/mpeg")
+            .setContentType(inferAudioMimeType(episode.audioUrl))
             .setMetadata(castMetadata)
             .build()
 
@@ -365,6 +371,7 @@ class PlayerController(
 
         if (state.isCasting) {
             if (!isPodcastCastActive) {
+                playbackCoordinator.onPodcastStarted()
                 isPodcastCastActive = true
                 loadEpisodeOnCast(
                     episode = state.currentEpisode,
@@ -372,12 +379,16 @@ class PlayerController(
                     autoPlay = true
                 )
             } else {
+                if (!state.isPlaying) {
+                    playbackCoordinator.onPodcastStarted()
+                }
                 currentCastSession?.remoteMediaClient?.togglePlayback()
             }
         } else {
             isPodcastCastActive = true
             val controller = mediaController
             if (controller == null) {
+                playbackCoordinator.onPodcastStarted()
                 prepareLocalEpisode(
                     episode = state.currentEpisode,
                     startPositionMs = state.currentPositionMs,
@@ -388,6 +399,7 @@ class PlayerController(
             if (controller.isPlaying) {
                 controller.pause()
             } else {
+                playbackCoordinator.onPodcastStarted()
                 if (controller.playbackState == Player.STATE_IDLE ||
                     controller.playbackState == Player.STATE_ENDED ||
                     controller.mediaItemCount == 0
@@ -429,7 +441,10 @@ class PlayerController(
         _playbackState.update { it.copy(currentPositionMs = safePosition) }
 
         if (_playbackState.value.isCasting && isPodcastCastActive) {
-            currentCastSession?.remoteMediaClient?.seek(safePosition)
+            val seekOptions = MediaSeekOptions.Builder()
+                .setPosition(safePosition)
+                .build()
+            currentCastSession?.remoteMediaClient?.seek(seekOptions)
         } else {
             mediaController?.seekTo(safePosition)
         }
@@ -517,6 +532,7 @@ class PlayerController(
 
     fun release() {
         progressPollingJob?.cancel()
+        playbackCoordinator.unregisterPodcastPauseHandler(pauseForRadioHandler)
         try {
             castContext?.sessionManager?.removeSessionManagerListener(
                 castSessionListener,
@@ -529,5 +545,16 @@ class PlayerController(
 
     companion object {
         private const val NEAR_END_MS = 10_000L
+
+        internal fun inferAudioMimeType(url: String): String {
+            val cleanPath = url.lowercase().substringBefore('?').substringBefore('#')
+            return when {
+                cleanPath.endsWith(".m4a") || cleanPath.endsWith(".mp4") -> "audio/mp4"
+                cleanPath.endsWith(".aac") -> "audio/aac"
+                cleanPath.endsWith(".ogg") || cleanPath.endsWith(".oga") || cleanPath.endsWith(".opus") -> "audio/ogg"
+                cleanPath.endsWith(".wav") -> "audio/wav"
+                else -> "audio/mpeg"
+            }
+        }
     }
 }

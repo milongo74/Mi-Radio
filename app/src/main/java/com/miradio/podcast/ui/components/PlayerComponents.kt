@@ -1,4 +1,4 @@
-﻿package com.miradio.podcast.ui.components
+package com.miradio.podcast.ui.components
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +50,7 @@ fun MiniPlayerBar(
     onExpandClick: () -> Unit,
     onPlayPauseClick: () -> Unit,
     onSkipForwardClick: () -> Unit,
+    onSkipBackwardClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val episode = playbackState.currentEpisode ?: return
@@ -74,13 +75,13 @@ fun MiniPlayerBar(
                 progress = { progress },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp)
+                    .height(4.dp)
             )
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AsyncImage(
@@ -119,8 +120,13 @@ fun MiniPlayerBar(
                                 overflow = TextOverflow.Ellipsis
                             )
                         } else {
+                            val timeLabel = if (playbackState.durationMs > 0L) {
+                                "${formatMillis(playbackState.currentPositionMs)} / ${formatMillis(playbackState.durationMs)}"
+                            } else {
+                                episode.podcastTitle
+                            }
                             Text(
-                                text = episode.podcastTitle,
+                                text = timeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -130,7 +136,20 @@ fun MiniPlayerBar(
                     }
                 }
 
-                IconButton(onClick = onPlayPauseClick) {
+                IconButton(
+                    onClick = onSkipBackwardClick,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Replay10,
+                        contentDescription = "Retroceder 10 segundos"
+                    )
+                }
+
+                IconButton(
+                    onClick = onPlayPauseClick,
+                    modifier = Modifier.size(48.dp)
+                ) {
                     if (playbackState.isBuffering) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
@@ -139,12 +158,16 @@ fun MiniPlayerBar(
                     } else {
                         Icon(
                             imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (playbackState.isPlaying) "Pausar" else "Reproducir"
+                            contentDescription = if (playbackState.isPlaying) "Pausar" else "Reproducir",
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                 }
 
-                IconButton(onClick = onSkipForwardClick) {
+                IconButton(
+                    onClick = onSkipForwardClick,
+                    modifier = Modifier.size(44.dp)
+                ) {
                     Icon(
                         imageVector = Icons.Default.Forward30,
                         contentDescription = "Adelantar 30 segundos"

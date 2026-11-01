@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.miradio.player.ActiveAudioSource
 import com.miradio.podcast.ui.PodcastViewModel
 import com.miradio.ui.RadioScreen
 import com.miradio.ui.theme.MiRadioTheme
@@ -34,14 +35,6 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Coordinar audio mutuo entre Radio y Podcasts
-        radioViewModel.onRadioPlayStarted = {
-            podcastViewModel.pausePlayback()
-        }
-        podcastViewModel.onPodcastPlayStarted = {
-            radioViewModel.stopPlayback()
-        }
-
         requestNotificationPermission()
 
         setContent {
@@ -60,9 +53,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val coordinator = (application as? RadioApp)?.playbackCoordinator
         val podcastPlayback = podcastViewModel.playbackState.value
         val isPodcastActive = podcastPlayback.isPlaying ||
-            (podcastPlayback.currentEpisode != null && !radioViewModel.isPlaying.value)
+            (coordinator?.activeSource?.value == ActiveAudioSource.PODCAST &&
+                podcastPlayback.currentEpisode != null &&
+                !radioViewModel.isPlaying.value)
 
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {

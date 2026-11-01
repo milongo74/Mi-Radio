@@ -117,4 +117,7 @@ dependencies {
 
     // Core
     implementation("androidx.core:core-ktx:1.13.1")
+
+    // Unit Tests
+    testImplementation("junit:junit:4.13.2")
 }

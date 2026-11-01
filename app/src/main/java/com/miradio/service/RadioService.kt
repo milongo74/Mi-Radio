@@ -8,6 +8,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.media3.cast.CastPlayer
@@ -24,11 +25,16 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.miradio.MainActivity
 import com.miradio.RadioApp
 import com.miradio.data.model.Station
 import com.miradio.data.stream.StationStreamOverrides
 import com.miradio.data.stream.StreamResolver
+import com.miradio.player.PlaybackCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,6 +53,15 @@ class RadioService : MediaSessionService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var stationsList: List<Station> = emptyList()
     private var currentStationUuid: String? = null
+    private var currentStationSnapshot: Station? = null
+    private var playJob: Job? = null
+
+    private var playbackCoordinator: PlaybackCoordinator? = null
+    private val stopForPodcastHandler: () -> Unit = {
+        serviceScope.launch {
+            stopForPodcast()
+        }
+    }
 
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -63,6 +78,8 @@ class RadioService : MediaSessionService() {
 
         val app = application as? RadioApp
         if (app != null) {
+            playbackCoordinator = app.playbackCoordinator
+            app.playbackCoordinator.registerRadioStopHandler(stopForPodcastHandler)
             serviceScope.launch {
                 app.repository.allStations.collectLatest { list ->
                     stationsList = list
@@ -220,6 +237,7 @@ class RadioService : MediaSessionService() {
             onNext = { playNextStation() },
             onPrevious = { playPreviousStation() },
             onPlayRequested = {
+                playbackCoordinator?.onRadioStarted()
                 if (currentStationUuid == null) {
                     currentStationUuid = basePlayer.currentMediaItem?.mediaId
                 }
@@ -272,6 +290,20 @@ class RadioService : MediaSessionService() {
         setupNetworkMonitoring()
     }
 
+    private fun stopForPodcast() {
+        playJob?.cancel()
+        userWantsPlayback = false
+        currentStationUuid = null
+        hasReachedReadyForCurrentItem = false
+        bufferingTimestamps.clear()
+        reconnectJob?.cancel()
+        bufferingWatchdogJob?.cancel()
+        stableReadyJob?.cancel()
+        retryAttempt = 0
+        player?.stop()
+        player?.clearMediaItems()
+    }
+
     private fun setupNetworkMonitoring() {
         try {
             connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -319,13 +351,17 @@ class RadioService : MediaSessionService() {
 
     private fun reconnectCurrentStation() {
         val stationUuid = currentStationUuid ?: player?.currentMediaItem?.mediaId ?: return
-        val station = stationsList.find { it.stationuuid == stationUuid } ?: return
+        val station = stationsList.find { it.stationuuid == stationUuid }
+            ?: currentStationSnapshot?.takeIf { it.stationuuid == stationUuid }
+            ?: return
         playStation(station)
     }
 
     fun playNextStation() {
         if (stationsList.isEmpty()) return
-        val currentUuid = currentStationUuid ?: player?.currentMediaItem?.mediaId
+        val currentUuid = currentStationUuid
+            ?: currentStationSnapshot?.stationuuid
+            ?: player?.currentMediaItem?.mediaId
         val currentIndex = stationsList.indexOfFirst { it.stationuuid == currentUuid }
         val nextIndex = if (currentIndex == -1 || currentIndex >= stationsList.size - 1) 0 else currentIndex + 1
         playStation(stationsList[nextIndex])
@@ -333,32 +369,37 @@ class RadioService : MediaSessionService() {
 
     fun playPreviousStation() {
         if (stationsList.isEmpty()) return
-        val currentUuid = currentStationUuid ?: player?.currentMediaItem?.mediaId
+        val currentUuid = currentStationUuid
+            ?: currentStationSnapshot?.stationuuid
+            ?: player?.currentMediaItem?.mediaId
         val currentIndex = stationsList.indexOfFirst { it.stationuuid == currentUuid }
         val prevIndex = if (currentIndex <= 0) stationsList.size - 1 else currentIndex - 1
         playStation(stationsList[prevIndex])
     }
 
     fun playStation(station: Station) {
+        playbackCoordinator?.onRadioStarted()
         userWantsPlayback = true
         currentStationUuid = station.stationuuid
+        currentStationSnapshot = station
         hasReachedReadyForCurrentItem = false
         bufferingTimestamps.clear()
 
-        // Guardar última emisora para auto-play al reiniciar
+        // Guardar última emisora para auto-play al reiniciar (única fuente de verdad - A1)
         try {
-            getSharedPreferences("miradio_prefs", Context.MODE_PRIVATE)
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putString("last_station_uuid", station.stationuuid)
+                .putString(KEY_LAST_STATION_UUID, station.stationuuid)
                 .apply()
         } catch (_: Exception) {
         }
 
-        serviceScope.launch {
+        playJob?.cancel()
+        playJob = serviceScope.launch {
             val originalUrl = station.url_resolved.ifBlank { station.url }
             val overriddenUrl = StationStreamOverrides.getStreamUrl(originalUrl, station.stationuuid)
             val streamUrl = StreamResolver.resolve(overriddenUrl)
-            if (streamUrl.isNotBlank() && userWantsPlayback) {
+            if (streamUrl.isNotBlank() && userWantsPlayback && currentStationUuid == station.stationuuid) {
                 val mediaItem = MediaItem.Builder()
                     .setMediaId(station.stationuuid)
                     .setUri(streamUrl)
@@ -373,6 +414,8 @@ class RadioService : MediaSessionService() {
                 p.setMediaItem(mediaItem)
                 p.prepare()
                 p.play()
+            } else if (streamUrl.isBlank() && userWantsPlayback) {
+                handlePlaybackError()
             }
         }
     }
@@ -382,6 +425,8 @@ class RadioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        playbackCoordinator?.unregisterRadioStopHandler(stopForPodcastHandler)
+        playJob?.cancel()
         serviceScope.cancel()
         reconnectJob?.cancel()
         bufferingWatchdogJob?.cancel()
@@ -405,6 +450,48 @@ class RadioService : MediaSessionService() {
     }
 
     private inner class MediaSessionCallback : MediaSession.Callback {
+
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                .add(SessionCommand(ACTION_PLAY_STATION, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_PLAY_STATION) {
+                val uuid = args.getString(EXTRA_STATION_UUID).orEmpty()
+                if (uuid.isNotBlank()) {
+                    val saved = stationsList.find { it.stationuuid == uuid }
+                    val station = saved ?: Station(
+                        stationuuid = uuid,
+                        name = args.getString(EXTRA_STATION_NAME).orEmpty(),
+                        url = args.getString(EXTRA_STATION_URL).orEmpty(),
+                        url_resolved = args.getString(EXTRA_STATION_URL_RESOLVED).orEmpty(),
+                        homepage = "",
+                        favicon = args.getString(EXTRA_STATION_FAVICON).orEmpty(),
+                        country = args.getString(EXTRA_STATION_COUNTRY).orEmpty(),
+                        codec = "",
+                        bitrate = 0,
+                        tags = ""
+                    )
+                    playStation(station)
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+
         override fun onMediaButtonEvent(
             session: MediaSession,
             controllerInfo: MediaSession.ControllerInfo,
@@ -547,5 +634,17 @@ class RadioService : MediaSessionService() {
         override fun seekToPreviousMediaItem() {
             onPrevious()
         }
+    }
+
+    companion object {
+        const val PREFS_NAME = "miradio_prefs"
+        const val KEY_LAST_STATION_UUID = "last_station_uuid"
+        const val ACTION_PLAY_STATION = "com.miradio.action.PLAY_STATION"
+        const val EXTRA_STATION_UUID = "station_uuid"
+        const val EXTRA_STATION_NAME = "station_name"
+        const val EXTRA_STATION_URL = "station_url"
+        const val EXTRA_STATION_URL_RESOLVED = "station_url_resolved"
+        const val EXTRA_STATION_COUNTRY = "station_country"
+        const val EXTRA_STATION_FAVICON = "station_favicon"
     }
 }

@@ -1,6 +1,8 @@
 package com.miradio.podcast.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -117,6 +119,7 @@ fun PodcastRowItem(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EpisodeRowItem(
     episode: EpisodeEntity,
@@ -124,13 +127,17 @@ fun EpisodeRowItem(
     isPlaying: Boolean,
     onPlayClick: () -> Unit,
     onDownloadClick: () -> Unit,
+    onToggleCompletedClick: (() -> Unit)? = null,
     showPodcastTitle: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onPlayClick),
+            .combinedClickable(
+                onClick = onPlayClick,
+                onLongClick = onToggleCompletedClick
+            ),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isCurrentEpisode) {

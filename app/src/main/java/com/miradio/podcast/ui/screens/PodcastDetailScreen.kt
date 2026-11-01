@@ -1,4 +1,4 @@
-﻿package com.miradio.podcast.ui.screens
+package com.miradio.podcast.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,16 +18,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +59,7 @@ fun PodcastDetailScreen(
     onPlayEpisode: (EpisodeEntity) -> Unit,
     onTogglePlayPause: () -> Unit,
     onDownloadEpisode: (EpisodeEntity) -> Unit,
+    onToggleEpisodeCompleted: (EpisodeEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (podcast == null) {
@@ -60,6 +67,13 @@ fun PodcastDetailScreen(
             CircularProgressIndicator()
         }
         return
+    }
+
+    var hideCompleted by rememberSaveable { mutableStateOf(false) }
+    val visibleEpisodes = if (hideCompleted) {
+        episodes.filter { !it.isCompleted }
+    } else {
+        episodes
     }
 
     LazyColumn(
@@ -160,23 +174,40 @@ fun PodcastDetailScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Episodios (${episodes.size})",
+                        text = "Episodios (${visibleEpisodes.size}/${episodes.size})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    if (detailState.isLoadingFeed) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Leyendo RSS...",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+
+                    FilterChip(
+                        selected = hideCompleted,
+                        onClick = { hideCompleted = !hideCompleted },
+                        label = { Text("No escuchados") },
+                        leadingIcon = if (hideCompleted) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else null
+                    )
+                }
+
+                if (detailState.isLoadingFeed) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Leyendo RSS...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
 
@@ -192,7 +223,7 @@ fun PodcastDetailScreen(
         }
 
         items(
-            items = episodes,
+            items = visibleEpisodes,
             key = { it.guid }
         ) { episode ->
             val isCurrent = playbackState.currentEpisode?.guid == episode.guid
@@ -207,9 +238,9 @@ fun PodcastDetailScreen(
                         onPlayEpisode(episode)
                     }
                 },
-                onDownloadClick = { onDownloadEpisode(episode) }
+                onDownloadClick = { onDownloadEpisode(episode) },
+                onToggleCompletedClick = { onToggleEpisodeCompleted(episode) }
             )
         }
     }
 }
-

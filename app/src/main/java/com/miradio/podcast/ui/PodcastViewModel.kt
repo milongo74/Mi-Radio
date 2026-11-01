@@ -83,15 +83,17 @@ class PodcastViewModel(
     // --- Reproductor Local (Media3 ExoPlayer) + Google Cast ---
     val playbackState: StateFlow<PlaybackUiState> = playerController.playbackState
 
-    // Callback para detener la radio cuando un podcast empiece a reproducirse
-    var onPodcastPlayStarted: (() -> Unit)? = null
-
     // --- Mensajes Snackbar ---
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
-    init {
-        searchPodcasts("tecnologia")
+    private var hasLoadedInitialSearch = false
+
+    fun ensureInitialSearchLoaded() {
+        if (!hasLoadedInitialSearch && _searchState.value.results.isEmpty() && !_searchState.value.isLoading) {
+            hasLoadedInitialSearch = true
+            searchPodcasts("tecnologia")
+        }
     }
 
     fun onSearchQueryChange(newQuery: String) {
@@ -212,7 +214,6 @@ class PodcastViewModel(
     }
 
     fun playEpisode(episode: EpisodeEntity) {
-        onPodcastPlayStarted?.invoke()
         playerController.playEpisode(episode)
         val startPos = playerController.playbackState.value.currentPositionMs
         viewModelScope.launch {
@@ -225,9 +226,6 @@ class PodcastViewModel(
     }
 
     fun togglePlayPause() {
-        if (!playbackState.value.isPlaying && playbackState.value.currentEpisode != null) {
-            onPodcastPlayStarted?.invoke()
-        }
         playerController.togglePlayPause()
     }
 
@@ -279,6 +277,18 @@ class PodcastViewModel(
 
     fun clearSnackbarMessage() {
         _snackbarMessage.value = null
+    }
+
+    fun toggleEpisodeCompleted(episode: EpisodeEntity) {
+        viewModelScope.launch {
+            val newState = !episode.isCompleted
+            repository.setEpisodeCompleted(episode.guid, newState)
+            _snackbarMessage.value = if (newState) {
+                "Marcado como escuchado: ${episode.title}"
+            } else {
+                "Marcado como pendiente: ${episode.title}"
+            }
+        }
     }
 
     companion object {

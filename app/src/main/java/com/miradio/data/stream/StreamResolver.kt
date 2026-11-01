@@ -1,21 +1,13 @@
 package com.miradio.data.stream
 
+import com.miradio.data.remote.ApiClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.concurrent.TimeUnit
 
 object StreamResolver {
 
-    private const val USER_AGENT =
-        "VLC/3.0.20 LibVLC/3.0.20"
-
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private const val USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
 
     suspend fun resolve(url: String): String = withContext(Dispatchers.IO) {
         val trimmed = url.trim()
@@ -28,52 +20,59 @@ object StreamResolver {
         }
     }
 
-    private fun isPlaylist(url: String): Boolean {
-        val lower = url.lowercase()
+    internal fun isPlaylist(url: String): Boolean {
+        val lower = url.lowercase().substringBefore('?')
         return lower.endsWith(".pls") ||
             lower.endsWith(".asx") ||
             (lower.endsWith(".m3u") && !lower.endsWith(".m3u8"))
     }
 
-    private suspend fun fetchAndParsePlaylist(url: String): String {
+    private fun fetchAndParsePlaylist(url: String): String {
         return try {
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", USER_AGENT)
                 .build()
-            client.newCall(request).execute().use { response ->
+            ApiClient.sharedHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return ""
                 val body = response.body?.string().orEmpty()
                 val base = url.substringBeforeLast('/')
                 extractStreamUrl(body, url, base)
             }
-        } catch (e: Exception) {
-            url
+        } catch (_: Exception) {
+            // Consistente con !response.isSuccessful: una URL .pls/.m3u/.asx sin resolver
+            // no es reproducible directamente por ProgressiveMediaSource.
+            ""
         }
     }
 
-    private fun extractStreamUrl(content: String, playlistUrl: String, base: String): String {
+    internal fun extractStreamUrl(content: String, playlistUrl: String, base: String): String {
+        val cleanPath = playlistUrl.lowercase().substringBefore('?')
         return when {
-            playlistUrl.lowercase().endsWith(".pls") -> {
+            cleanPath.endsWith(".pls") -> {
                 Regex("""File\d+=(.+)""", RegexOption.IGNORE_CASE)
                     .find(content)
-                    ?.groupValues?.get(1)
-                    ?.trim()
-                    ?.let { resolveRelative(it, base) }
-                    ?: ""
+                    .let { match ->
+                        match?.groupValues?.get(1)
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { resolveRelative(it, base) }
+                            ?: ""
+                    }
             }
-            playlistUrl.lowercase().endsWith(".m3u") -> {
+            cleanPath.endsWith(".m3u") -> {
                 content.lineSequence()
                     .map { it.trim() }
                     .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
                     ?.let { resolveRelative(it, base) }
                     ?: ""
             }
-            playlistUrl.lowercase().endsWith(".asx") -> {
+            cleanPath.endsWith(".asx") -> {
                 Regex("""href\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                     .find(content)
                     ?.groupValues?.get(1)
                     ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
                     ?.let { resolveRelative(it, base) }
                     ?: ""
             }
@@ -81,8 +80,10 @@ object StreamResolver {
         }
     }
 
-    private fun resolveRelative(url: String, base: String): String {
-        if (url.startsWith("http://") || url.startsWith("https://")) return url
-        return "$base/$url"
+    internal fun resolveRelative(url: String, base: String): String {
+        if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+            return url
+        }
+        return "$base/${url.trimStart('/')}"
     }
 }

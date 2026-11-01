@@ -74,6 +74,7 @@ fun RadioScreen(
     val radioIsPlaying by radioViewModel.isPlaying.collectAsStateWithLifecycle()
     val radioIsLoading by radioViewModel.isLoading.collectAsStateWithLifecycle()
     val radioError by radioViewModel.error.collectAsStateWithLifecycle()
+    val sleepTimerMinutesLeft by radioViewModel.sleepTimerMinutesLeft.collectAsStateWithLifecycle()
 
     // Estados de Podcasts
     val podcastPlaybackState by podcastViewModel.playbackState.collectAsStateWithLifecycle()
@@ -89,6 +90,7 @@ fun RadioScreen(
 
     var showFullPlayerSheet by rememberSaveable { mutableStateOf(false) }
     var showAddRssDialog by rememberSaveable { mutableStateOf(false) }
+    var showSleepTimerDialog by rememberSaveable { mutableStateOf(false) }
     var showImportConfirm by remember { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
 
@@ -117,6 +119,13 @@ fun RadioScreen(
             if (podcastViewModel.selectedPodcast.value == null) {
                 podcastSubTab = 0
             }
+        }
+    }
+
+    // Carga perezosa del directorio de podcasts solo cuando el usuario entra en Explorar (M2)
+    LaunchedEffect(currentMode, podcastSubTab) {
+        if (currentMode == MainMode.PODCASTS && podcastSubTab == 1) {
+            podcastViewModel.ensureInitialSearchLoaded()
         }
     }
 
@@ -164,37 +173,18 @@ fun RadioScreen(
             Column {
                 TopAppBar(
                     title = {
-                        // Selector segmentado grande y cómodo para alternar entre Radio y Podcasts en el coche
-                        SingleChoiceSegmentedButtonRow {
-                            SegmentedButton(
-                                selected = currentMode == MainMode.RADIO,
-                                onClick = { currentMode = MainMode.RADIO },
-                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Radio,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            ) {
-                                Text("Radio", fontWeight = FontWeight.Bold)
-                            }
-                            SegmentedButton(
-                                selected = currentMode == MainMode.PODCASTS,
-                                onClick = { currentMode = MainMode.PODCASTS },
-                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Default.RssFeed,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            ) {
-                                Text("Podcasts", fontWeight = FontWeight.Bold)
-                            }
+                        val headerTitle = when {
+                            currentMode == MainMode.PODCASTS && podcastSubTab == 3 ->
+                                selectedPodcast?.collectionName ?: "Podcast"
+                            currentMode == MainMode.PODCASTS -> "Podcasts"
+                            else -> "Mi Radio"
                         }
+                        Text(
+                            text = headerTitle,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     },
                     navigationIcon = {
                         if (currentMode == MainMode.PODCASTS && podcastSubTab == 3) {
@@ -210,23 +200,23 @@ fun RadioScreen(
                         }
                     },
                     actions = {
-                        if (currentMode == MainMode.PODCASTS) {
-                            IconButton(
-                                onClick = {
-                                    podcastViewModel.clearAddRssError()
-                                    showAddRssDialog = true
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.RssFeed,
-                                    contentDescription = "Añadir feed RSS manual"
-                                )
-                            }
+                        if (sleepTimerMinutesLeft != null) {
+                            AssistChip(
+                                onClick = { showSleepTimerDialog = true },
+                                label = { Text("${sleepTimerMinutesLeft}m") },
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
                         }
 
                         GoogleCastButton()
 
                         BackupMenu(
+                            sleepTimerMinutesLeft = sleepTimerMinutesLeft,
+                            onOpenSleepTimer = { showSleepTimerDialog = true },
+                            onAddRss = {
+                                podcastViewModel.clearAddRssError()
+                                showAddRssDialog = true
+                            },
                             onExport = { exportLauncher.launch("mi_radio_backup.json") },
                             onImport = {
                                 importLauncher.launch(
@@ -236,6 +226,51 @@ fun RadioScreen(
                         )
                     }
                 )
+
+                // Fila dedicada a todo el ancho para alternar cómodamente entre Radio y Podcasts en el coche (U1)
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .height(48.dp)
+                    ) {
+                        SegmentedButton(
+                            selected = currentMode == MainMode.RADIO,
+                            onClick = { currentMode = MainMode.RADIO },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            modifier = Modifier.weight(1f),
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Default.Radio,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        ) {
+                            Text("Radio", fontWeight = FontWeight.Bold)
+                        }
+                        SegmentedButton(
+                            selected = currentMode == MainMode.PODCASTS,
+                            onClick = { currentMode = MainMode.PODCASTS },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            modifier = Modifier.weight(1f),
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Default.RssFeed,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        ) {
+                            Text("Podcasts", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
 
                 // Indicador cuando Cast está conectado activamente
                 if (podcastPlaybackState.isCasting) {
@@ -268,15 +303,18 @@ fun RadioScreen(
         },
         bottomBar = {
             Column {
-                // Mini-reproductor inteligente unificado (muestra Podcast si suena podcast, o Radio si suena radio)
+                // Mini-reproductor inteligente unificado (M4, U3, U4):
+                // - Si un podcast está sonando, o si estamos en la pestaña Podcasts con un episodio cargado y la radio no suena -> MiniPlayerBar
+                // - En caso contrario (p. ej. al volver a la pestaña Radio con el podcast en pausa), muestra RadioPlayerBar lista para darle a Play
                 val showPodcastPlayer = podcastPlaybackState.currentEpisode != null &&
-                    (podcastPlaybackState.isPlaying || !radioIsPlaying)
+                    (podcastPlaybackState.isPlaying || (currentMode == MainMode.PODCASTS && !radioIsPlaying))
 
                 if (showPodcastPlayer) {
                     MiniPlayerBar(
                         playbackState = podcastPlaybackState,
                         onExpandClick = { showFullPlayerSheet = true },
                         onPlayPauseClick = { podcastViewModel.togglePlayPause() },
+                        onSkipBackwardClick = { podcastViewModel.skipBackward() },
                         onSkipForwardClick = { podcastViewModel.skipForward() }
                     )
                 } else if (radioCurrentStation != null) {
@@ -284,22 +322,10 @@ fun RadioScreen(
                         station = radioCurrentStation!!,
                         isPlaying = radioIsPlaying,
                         isLoading = radioIsLoading,
+                        errorMessage = radioError,
                         onPrevious = { radioViewModel.playPreviousStation() },
                         onTogglePlayPause = { radioViewModel.togglePlayPause() },
                         onNext = { radioViewModel.playNextStation() }
-                    )
-                }
-
-                if (radioError != null && (!showPodcastPlayer || radioIsPlaying)) {
-                    val isReconnecting = radioError?.contains("Reconectando") == true
-                    Text(
-                        text = radioError ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isReconnecting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp)
                     )
                 }
 
@@ -399,7 +425,8 @@ fun RadioScreen(
                         onRefreshFeed = podcastViewModel::refreshSelectedPodcast,
                         onPlayEpisode = podcastViewModel::playEpisode,
                         onTogglePlayPause = podcastViewModel::togglePlayPause,
-                        onDownloadEpisode = podcastViewModel::toggleEpisodeDownload
+                        onDownloadEpisode = podcastViewModel::toggleEpisodeDownload,
+                        onToggleEpisodeCompleted = podcastViewModel::toggleEpisodeCompleted
                     )
                 }
             }
@@ -467,10 +494,23 @@ fun RadioScreen(
             }
         )
     }
+    if (showSleepTimerDialog) {
+        SleepTimerDialog(
+            activeMinutes = sleepTimerMinutesLeft,
+            onSelectMinutes = { minutes ->
+                radioViewModel.setSleepTimer(minutes)
+                showSleepTimerDialog = false
+            },
+            onDismiss = { showSleepTimerDialog = false }
+        )
+    }
 }
 
 @Composable
 private fun BackupMenu(
+    sleepTimerMinutesLeft: Int?,
+    onOpenSleepTimer: () -> Unit,
+    onAddRss: () -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit
 ) {
@@ -484,6 +524,27 @@ private fun BackupMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false }
         ) {
+            DropdownMenuItem(
+                text = {
+                    val label = if (sleepTimerMinutesLeft != null) {
+                        "Temporizador (${sleepTimerMinutesLeft} min)"
+                    } else {
+                        "Temporizador de apagado"
+                    }
+                    Text(label)
+                },
+                onClick = {
+                    expanded = false
+                    onOpenSleepTimer()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Añadir podcast por RSS") },
+                onClick = {
+                    expanded = false
+                    onAddRss()
+                }
+            )
             DropdownMenuItem(
                 text = { Text("Exportar backup") },
                 onClick = {
@@ -500,6 +561,41 @@ private fun BackupMenu(
             )
         }
     }
+}
+
+@Composable
+private fun SleepTimerDialog(
+    activeMinutes: Int?,
+    onSelectMinutes: (Int?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = listOf<Int?>(null, 15, 30, 45, 60)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Temporizador de apagado", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                options.forEach { minutes ->
+                    val label = if (minutes == null) "Desactivado" else "$minutes minutos"
+                    TextButton(
+                        onClick = { onSelectMinutes(minutes) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = label,
+                            fontWeight = if (activeMinutes == minutes) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cerrar")
+            }
+        }
+    )
 }
 
 @Composable

@@ -71,6 +71,9 @@ interface PodcastDao {
     @Query("UPDATE episodes SET isCompleted = 1, lastPlayedPositionMs = 0, lastPlayedAt = :playedAt WHERE guid = :guid")
     suspend fun markEpisodeCompleted(guid: String, playedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE episodes SET isCompleted = :completed, lastPlayedPositionMs = CASE WHEN :completed = 1 THEN 0 ELSE lastPlayedPositionMs END WHERE guid = :guid")
+    suspend fun setEpisodeCompleted(guid: String, completed: Boolean)
+
     // --- Historial de Reproducción ---
 
     @Query("SELECT * FROM episodes WHERE lastPlayedAt IS NOT NULL ORDER BY lastPlayedAt DESC LIMIT 50")
