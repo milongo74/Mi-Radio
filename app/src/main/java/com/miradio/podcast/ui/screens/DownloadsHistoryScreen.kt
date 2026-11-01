@@ -1,4 +1,4 @@
-﻿package com.miradio.podcast.ui.screens
+package com.miradio.podcast.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,7 +78,7 @@ fun DownloadsHistoryScreen(
                         text = if (selectedTab == 0) {
                             "No hay episodios descargados"
                         } else {
-                            "Tu historial de reproducciÃ³n estÃ¡ vacÃ­o"
+                            "Tu historial de reproducción está vacío"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = TextAlign.Center
@@ -86,9 +86,9 @@ fun DownloadsHistoryScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (selectedTab == 0) {
-                            "Descarga episodios desde cualquier podcast para escucharlos sin conexiÃ³n."
+                            "Descarga episodios desde cualquier podcast para escucharlos sin conexión."
                         } else {
-                            "Los episodios que reproduzcas se guardarÃ¡n aquÃ­ con su punto exacto de reanudaciÃ³n."
+                            "Los episodios que reproduzcas se guardarán aquí con su punto exacto de reanudación."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

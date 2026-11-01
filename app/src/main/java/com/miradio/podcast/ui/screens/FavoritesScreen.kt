@@ -1,4 +1,4 @@
-﻿package com.miradio.podcast.ui.screens
+package com.miradio.podcast.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,12 +53,12 @@ fun FavoritesScreen(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = "AÃºn no tienes podcasts favoritos",
+                        text = "Aún no tienes podcasts favoritos",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Busca tus podcasts preferidos en la pestaÃ±a Explorar o aÃ±ade directamente una URL de feed RSS personalizado.",
+                        text = "Busca tus podcasts preferidos en la pestaña Explorar o añade directamente una URL de feed RSS personalizado.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -71,7 +71,7 @@ fun FavoritesScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("AÃ±adir por URL RSS")
+                        Text("Añadir por URL RSS")
                     }
                 }
             }
@@ -104,10 +104,10 @@ fun FavoritesScreen(
             icon = {
                 Icon(
                     imageVector = Icons.Default.RssFeed,
-                    contentDescription = "AÃ±adir feed RSS"
+                    contentDescription = "Añadir feed RSS"
                 )
             },
-            text = { Text("AÃ±adir RSS") },
+            text = { Text("Añadir RSS") },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)

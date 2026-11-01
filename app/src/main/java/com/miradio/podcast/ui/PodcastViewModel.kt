@@ -92,7 +92,7 @@ class PodcastViewModel(
     fun ensureInitialSearchLoaded() {
         if (!hasLoadedInitialSearch && _searchState.value.results.isEmpty() && !_searchState.value.isLoading) {
             hasLoadedInitialSearch = true
-            searchPodcasts("tecnologia")
+            searchPodcasts("Tecnología")
         }
     }
 

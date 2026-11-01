@@ -1,4 +1,4 @@
-﻿package com.miradio.podcast.ui.screens
+package com.miradio.podcast.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,7 +47,7 @@ fun SearchScreen(
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
-    val quickTopics = listOf("TecnologÃ­a", "Historia", "Ciencia", "Noticias", "Cine")
+    val quickTopics = listOf("Tecnología", "Historia", "Ciencia", "Noticias", "Cine")
 
     Column(
         modifier = modifier
@@ -74,7 +74,7 @@ fun SearchScreen(
                     IconButton(onClick = { onQueryChange("") }) {
                         Icon(
                             imageVector = Icons.Default.Clear,
-                            contentDescription = "Limpiar bÃºsqueda"
+                            contentDescription = "Limpiar búsqueda"
                         )
                     }
                 }

@@ -173,6 +173,7 @@ class RssFeedParser {
                             insideItem = false
                             if (itemAudioUrl.isNotBlank()) {
                                 val resolvedGuid = itemGuid.ifBlank { "$podcastId-$itemAudioUrl" }
+                                val cleanTitle = stripHtml(itemTitle).ifBlank { "Episodio sin título" }
                                 val rawDescription = itemDescription.ifBlank { itemItunesSummary }
                                 val cleanDesc = stripHtml(rawDescription)
                                 val timestamp = parsePubDate(itemPubDate)
@@ -183,7 +184,7 @@ class RssFeedParser {
                                         podcastId = podcastId,
                                         podcastTitle = podcastTitle,
                                         podcastAuthor = podcastAuthor,
-                                        title = itemTitle.ifBlank { "Episodio sin título" },
+                                        title = cleanTitle,
                                         description = cleanDesc,
                                         pubDate = formatReadableDate(timestamp, itemPubDate),
                                         publishedTimestamp = timestamp,
@@ -229,23 +230,72 @@ class RssFeedParser {
         }
     }
 
-    private fun stripHtml(input: String): String {
+    internal fun stripHtml(input: String): String {
         if (input.isBlank()) return ""
-        return input
+        val withoutTags = input
             .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), "")
             .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), "")
             .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("</p>", RegexOption.IGNORE_CASE), "\n\n")
             .replace(Regex("<[^>]+>"), "")
+        return decodeHtmlEntities(withoutTags)
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    private fun decodeHtmlEntities(text: String): String {
+        val namedReplaced = text
             .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
             .replace("&apos;", "'")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
-            .replace(Regex("\n{3,}"), "\n\n")
-            .trim()
+            .replace("&aacute;", "á")
+            .replace("&eacute;", "é")
+            .replace("&iacute;", "í")
+            .replace("&oacute;", "ó")
+            .replace("&uacute;", "ú")
+            .replace("&ntilde;", "ñ")
+            .replace("&uuml;", "ü")
+            .replace("&Aacute;", "Á")
+            .replace("&Eacute;", "É")
+            .replace("&Iacute;", "Í")
+            .replace("&Oacute;", "Ó")
+            .replace("&Uacute;", "Ú")
+            .replace("&Ntilde;", "Ñ")
+            .replace("&Uuml;", "Ü")
+            .replace("&iquest;", "¿")
+            .replace("&iexcl;", "¡")
+            .replace("&ndash;", "–")
+            .replace("&mdash;", "—")
+            .replace("&hellip;", "…")
+            .replace("&laquo;", "«")
+            .replace("&raquo;", "»")
+            .replace("&lsquo;", "‘")
+            .replace("&rsquo;", "’")
+            .replace("&ldquo;", "“")
+            .replace("&rdquo;", "”")
+
+        val decimalDecoded = Regex("&#(\\d+);").replace(namedReplaced) { match ->
+            val codePoint = match.groupValues[1].toIntOrNull()
+            if (codePoint != null && Character.isValidCodePoint(codePoint)) {
+                String(Character.toChars(codePoint))
+            } else {
+                match.value
+            }
+        }
+
+        val hexDecoded = Regex("&#[xX]([0-9a-fA-F]+);").replace(decimalDecoded) { match ->
+            val codePoint = match.groupValues[1].toIntOrNull(16)
+            if (codePoint != null && Character.isValidCodePoint(codePoint)) {
+                String(Character.toChars(codePoint))
+            } else {
+                match.value
+            }
+        }
+
+        return hexDecoded.replace("&amp;", "&")
     }
 
     private fun parsePubDate(pubDate: String): Long {
