@@ -8,6 +8,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.media3.cast.CastPlayer
 import androidx.media3.common.AudioAttributes
@@ -50,8 +51,12 @@ class RadioService : MediaSessionService() {
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var reconnectJob: Job? = null
+    private var bufferingWatchdogJob: Job? = null
+    private var stableReadyJob: Job? = null
     private var userWantsPlayback = false
     private var retryAttempt = 0
+    private var hasReachedReadyForCurrentItem = false
+    private val bufferingTimestamps = ArrayDeque<Long>()
 
     override fun onCreate() {
         super.onCreate()
@@ -100,6 +105,65 @@ class RadioService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
+        // Vigilar el reproductor local para cortar al instante bucles de oscilación AudioTrack
+        // o cierres silenciosos (EOF) del stream HTTP tras largos periodos de reproducción
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        bufferingWatchdogJob?.cancel()
+                        hasReachedReadyForCurrentItem = true
+                    }
+                    Player.STATE_BUFFERING -> {
+                        if (!userWantsPlayback || currentStationUuid == null) return
+                        val now = SystemClock.elapsedRealtime()
+                        bufferingTimestamps.addLast(now)
+                        while (bufferingTimestamps.isNotEmpty() && now - bufferingTimestamps.first() > 4_000L) {
+                            bufferingTimestamps.removeFirst()
+                        }
+
+                        // Si el stream en vivo ya estaba sonando y cae a BUFFERING con isLoading == false
+                        // (el servidor cerró la conexión con EOF) o si oscila >= 3 veces en 4s,
+                        // detenemos ExoPlayer de inmediato y forzamos reconexión limpia.
+                        if ((hasReachedReadyForCurrentItem && !exoPlayer.isLoading) || bufferingTimestamps.size >= 3) {
+                            hasReachedReadyForCurrentItem = false
+                            bufferingTimestamps.clear()
+                            bufferingWatchdogJob?.cancel()
+                            stableReadyJob?.cancel()
+                            exoPlayer.stop()
+                            handlePlaybackError()
+                            return
+                        }
+
+                        bufferingWatchdogJob?.cancel()
+                        bufferingWatchdogJob = serviceScope.launch {
+                            delay(20_000L)
+                            if (userWantsPlayback && exoPlayer.playbackState == Player.STATE_BUFFERING) {
+                                hasReachedReadyForCurrentItem = false
+                                bufferingTimestamps.clear()
+                                exoPlayer.stop()
+                                handlePlaybackError()
+                            }
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        bufferingWatchdogJob?.cancel()
+                        stableReadyJob?.cancel()
+                        if (userWantsPlayback && currentStationUuid != null) {
+                            hasReachedReadyForCurrentItem = false
+                            bufferingTimestamps.clear()
+                            exoPlayer.stop()
+                            handlePlaybackError()
+                        }
+                    }
+                    Player.STATE_IDLE -> {
+                        bufferingWatchdogJob?.cancel()
+                        stableReadyJob?.cancel()
+                    }
+                }
+            }
+        })
+
         val basePlayer: Player = try {
             CastPlayer.Builder(this)
                 .setLocalPlayer(exoPlayer)
@@ -109,17 +173,37 @@ class RadioService : MediaSessionService() {
         }
 
         basePlayer.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val id = mediaItem?.mediaId
+                if (!id.isNullOrBlank()) {
+                    currentStationUuid = id
+                    hasReachedReadyForCurrentItem = false
+                    bufferingTimestamps.clear()
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
-                    retryAttempt = 0
                     reconnectJob?.cancel()
+                    stableReadyJob?.cancel()
+                    stableReadyJob = serviceScope.launch {
+                        delay(5_000L)
+                        if (basePlayer.playbackState == Player.STATE_READY && basePlayer.isPlaying) {
+                            retryAttempt = 0
+                            bufferingTimestamps.clear()
+                        }
+                    }
+                } else if (playbackState == Player.STATE_ENDED) {
+                    stableReadyJob?.cancel()
+                    if (userWantsPlayback && currentStationUuid != null) {
+                        handlePlaybackError()
+                    }
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) {
+                if (isPlaying && currentStationUuid != null) {
                     userWantsPlayback = true
-                    retryAttempt = 0
                     reconnectJob?.cancel()
                 }
             }
@@ -135,10 +219,37 @@ class RadioService : MediaSessionService() {
             basePlayer,
             onNext = { playNextStation() },
             onPrevious = { playPreviousStation() },
-            onPlayRequested = { userWantsPlayback = true },
+            onPlayRequested = {
+                if (currentStationUuid == null) {
+                    currentStationUuid = basePlayer.currentMediaItem?.mediaId
+                }
+                userWantsPlayback = true
+            },
+            onMediaItemChosen = { mediaItem ->
+                if (mediaItem.mediaId.isNotBlank()) {
+                    currentStationUuid = mediaItem.mediaId
+                }
+                hasReachedReadyForCurrentItem = false
+                bufferingTimestamps.clear()
+                userWantsPlayback = true
+            },
             onPauseOrStop = {
                 userWantsPlayback = false
+                hasReachedReadyForCurrentItem = false
+                bufferingTimestamps.clear()
                 reconnectJob?.cancel()
+                bufferingWatchdogJob?.cancel()
+                stableReadyJob?.cancel()
+                retryAttempt = 0
+            },
+            onCleared = {
+                currentStationUuid = null
+                userWantsPlayback = false
+                hasReachedReadyForCurrentItem = false
+                bufferingTimestamps.clear()
+                reconnectJob?.cancel()
+                bufferingWatchdogJob?.cancel()
+                stableReadyJob?.cancel()
                 retryAttempt = 0
             }
         )
@@ -153,6 +264,7 @@ class RadioService : MediaSessionService() {
         )
 
         mediaSession = MediaSession.Builder(this, wrappedPlayer)
+            .setId("RadioPlaybackServiceSession")
             .setCallback(MediaSessionCallback())
             .setSessionActivity(sessionActivityPendingIntent)
             .build()
@@ -185,7 +297,9 @@ class RadioService : MediaSessionService() {
     }
 
     private fun handlePlaybackError() {
-        if (!userWantsPlayback || currentStationUuid == null) return
+        val stationUuid = currentStationUuid ?: player?.currentMediaItem?.mediaId
+        if (!userWantsPlayback || stationUuid.isNullOrBlank()) return
+        currentStationUuid = stationUuid
         reconnectJob?.cancel()
         reconnectJob = serviceScope.launch {
             retryAttempt++
@@ -204,7 +318,7 @@ class RadioService : MediaSessionService() {
     }
 
     private fun reconnectCurrentStation() {
-        val stationUuid = currentStationUuid ?: return
+        val stationUuid = currentStationUuid ?: player?.currentMediaItem?.mediaId ?: return
         val station = stationsList.find { it.stationuuid == stationUuid } ?: return
         playStation(station)
     }
@@ -228,6 +342,8 @@ class RadioService : MediaSessionService() {
     fun playStation(station: Station) {
         userWantsPlayback = true
         currentStationUuid = station.stationuuid
+        hasReachedReadyForCurrentItem = false
+        bufferingTimestamps.clear()
 
         // Guardar última emisora para auto-play al reiniciar
         try {
@@ -268,6 +384,8 @@ class RadioService : MediaSessionService() {
     override fun onDestroy() {
         serviceScope.cancel()
         reconnectJob?.cancel()
+        bufferingWatchdogJob?.cancel()
+        stableReadyJob?.cancel()
         networkCallback?.let {
             try {
                 connectivityManager?.unregisterNetworkCallback(it)
@@ -338,8 +456,39 @@ class RadioService : MediaSessionService() {
         private val onNext: () -> Unit,
         private val onPrevious: () -> Unit,
         private val onPlayRequested: () -> Unit,
-        private val onPauseOrStop: () -> Unit
+        private val onMediaItemChosen: (MediaItem) -> Unit,
+        private val onPauseOrStop: () -> Unit,
+        private val onCleared: () -> Unit
     ) : ForwardingPlayer(player) {
+
+        override fun setMediaItem(mediaItem: MediaItem) {
+            onMediaItemChosen(mediaItem)
+            super.setMediaItem(mediaItem)
+        }
+
+        override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
+            onMediaItemChosen(mediaItem)
+            super.setMediaItem(mediaItem, startPositionMs)
+        }
+
+        override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) {
+            onMediaItemChosen(mediaItem)
+            super.setMediaItem(mediaItem, resetPosition)
+        }
+
+        override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
+            mediaItems.firstOrNull()?.let(onMediaItemChosen)
+            super.setMediaItems(mediaItems, resetPosition)
+        }
+
+        override fun setMediaItems(
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long
+        ) {
+            mediaItems.getOrNull(startIndex)?.let(onMediaItemChosen)
+            super.setMediaItems(mediaItems, startIndex, startPositionMs)
+        }
 
         override fun play() {
             onPlayRequested()
@@ -354,6 +503,11 @@ class RadioService : MediaSessionService() {
         override fun stop() {
             onPauseOrStop()
             super.stop()
+        }
+
+        override fun clearMediaItems() {
+            onCleared()
+            super.clearMediaItems()
         }
 
         override fun getAvailableCommands(): Player.Commands {

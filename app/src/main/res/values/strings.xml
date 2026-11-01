@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">Mi Radio</string>
     <string name="cast_receiver_app_id">CC1AD845</string>
+    <string name="notification_channel_name">Reproducción de Podcasts</string>
+    <string name="cast_button_description">Enviar a Google Home / Cast</string>
 </resources>

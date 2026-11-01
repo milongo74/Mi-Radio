@@ -8,22 +8,39 @@ import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
-import androidx.fragment.app.FragmentActivity
+import com.miradio.podcast.ui.PodcastViewModel
 import com.miradio.ui.RadioScreen
 import com.miradio.ui.theme.MiRadioTheme
 import com.miradio.ui.viewmodel.RadioViewModel
 
-class MainActivity : FragmentActivity() {
+class MainActivity : AppCompatActivity() {
 
-    private val viewModel: RadioViewModel by viewModels()
+    private val radioViewModel: RadioViewModel by viewModels()
+
+    private val podcastViewModel: PodcastViewModel by viewModels {
+        val app = application as RadioApp
+        PodcastViewModel.provideFactory(
+            repository = app.podcastRepository,
+            playerController = app.podcastPlayerController
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Coordinar audio mutuo entre Radio y Podcasts
+        radioViewModel.onRadioPlayStarted = {
+            podcastViewModel.pausePlayback()
+        }
+        podcastViewModel.onPodcastPlayStarted = {
+            radioViewModel.stopPlayback()
+        }
 
         requestNotificationPermission()
 
@@ -33,13 +50,20 @@ class MainActivity : FragmentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    RadioScreen(viewModel = viewModel)
+                    RadioScreen(
+                        radioViewModel = radioViewModel,
+                        podcastViewModel = podcastViewModel
+                    )
                 }
             }
         }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val podcastPlayback = podcastViewModel.playbackState.value
+        val isPodcastActive = podcastPlayback.isPlaying ||
+            (podcastPlayback.currentEpisode != null && !radioViewModel.isPlaying.value)
+
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_NEXT,
@@ -48,7 +72,11 @@ class MainActivity : FragmentActivity() {
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
                 KeyEvent.KEYCODE_NAVIGATE_NEXT,
                 KeyEvent.KEYCODE_PAGE_UP -> {
-                    viewModel.playNextStation()
+                    if (isPodcastActive) {
+                        podcastViewModel.skipForward()
+                    } else {
+                        radioViewModel.playNextStation()
+                    }
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS,
@@ -57,12 +85,20 @@ class MainActivity : FragmentActivity() {
                 KeyEvent.KEYCODE_MEDIA_REWIND,
                 KeyEvent.KEYCODE_NAVIGATE_PREVIOUS,
                 KeyEvent.KEYCODE_PAGE_DOWN -> {
-                    viewModel.playPreviousStation()
+                    if (isPodcastActive) {
+                        podcastViewModel.skipBackward()
+                    } else {
+                        radioViewModel.playPreviousStation()
+                    }
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                 KeyEvent.KEYCODE_HEADSETHOOK -> {
-                    viewModel.togglePlayPause()
+                    if (isPodcastActive) {
+                        podcastViewModel.togglePlayPause()
+                    } else {
+                        radioViewModel.togglePlayPause()
+                    }
                     return true
                 }
             }

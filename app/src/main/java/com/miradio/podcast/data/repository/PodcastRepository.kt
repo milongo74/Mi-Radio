@@ -1,0 +1,333 @@
+package com.miradio.podcast.data.repository
+
+import android.content.Context
+import com.miradio.podcast.data.local.DownloadStatus
+import com.miradio.podcast.data.local.EpisodeEntity
+import com.miradio.podcast.data.local.PodcastDao
+import com.miradio.podcast.data.local.PodcastEntity
+import com.miradio.podcast.data.remote.ItunesSearchApi
+import com.miradio.podcast.data.remote.RssFeedParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+class PodcastRepository(
+    private val context: Context,
+    private val podcastDao: PodcastDao,
+    private val itunesApi: ItunesSearchApi,
+    private val okHttpClient: OkHttpClient,
+    private val rssFeedParser: RssFeedParser
+) {
+
+    val subscribedPodcasts: Flow<List<PodcastEntity>> = podcastDao.observeSubscribedPodcasts()
+    val downloadedEpisodes: Flow<List<EpisodeEntity>> = podcastDao.observeDownloadedEpisodes()
+    val historyEpisodes: Flow<List<EpisodeEntity>> = podcastDao.observeHistoryEpisodes()
+
+    suspend fun getAllSubscribedPodcastsOnce(): List<PodcastEntity> = withContext(Dispatchers.IO) {
+        podcastDao.getAllSubscribedPodcastsOnce()
+    }
+
+    suspend fun getAllPlayedEpisodesOnce(): List<EpisodeEntity> = withContext(Dispatchers.IO) {
+        podcastDao.getAllPlayedEpisodesOnce()
+    }
+
+    suspend fun restoreBackupData(
+        podcasts: List<PodcastEntity>,
+        episodes: List<EpisodeEntity>
+    ) = withContext(Dispatchers.IO) {
+        if (podcasts.isNotEmpty()) {
+            podcastDao.upsertPodcasts(podcasts)
+        }
+        if (episodes.isNotEmpty()) {
+            val sanitizedEpisodes = episodes.map { ep ->
+                val localFile = ep.localFilePath?.let { File(it) }
+                if (localFile != null && localFile.exists()) {
+                    ep
+                } else {
+                    ep.copy(
+                        localFilePath = null,
+                        downloadStatus = DownloadStatus.NONE
+                    )
+                }
+            }
+            podcastDao.upsertEpisodes(sanitizedEpisodes)
+        }
+    }
+
+    fun observePodcast(podcastId: Long): Flow<PodcastEntity?> =
+        podcastDao.observePodcastById(podcastId)
+
+    fun observeEpisodes(podcastId: Long): Flow<List<EpisodeEntity>> =
+        podcastDao.observeEpisodesForPodcast(podcastId)
+
+    suspend fun searchPodcasts(query: String): Result<List<PodcastEntity>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = itunesApi.searchPodcasts(term = query.trim())
+            response.results.mapNotNull { dto ->
+                val existing = podcastDao.getPodcastById(dto.collectionId)
+                dto.toEntity(isSubscribed = existing?.isSubscribed ?: false)?.copy(
+                    description = existing?.description ?: ""
+                )
+            }
+        }
+    }
+
+    suspend fun refreshPodcastFeed(podcast: PodcastEntity): Result<PodcastEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val existingPodcast = podcastDao.getPodcastById(podcast.collectionId)
+            val basePodcast = existingPodcast?.copy(
+                collectionName = podcast.collectionName,
+                artistName = podcast.artistName,
+                artworkUrl = podcast.artworkUrl.ifBlank { existingPodcast.artworkUrl },
+                feedUrl = podcast.feedUrl
+            ) ?: podcast
+
+            podcastDao.upsertPodcast(basePodcast)
+
+            val request = Request.Builder()
+                .url(basePodcast.feedUrl)
+                .header("User-Agent", "PodcastApp-Android/1.0")
+                .build()
+
+            val parsedFeed = okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Error HTTP ${response.code} al leer el feed RSS")
+                }
+                val bodyStream = response.body?.byteStream()
+                    ?: throw IllegalStateException("Respuesta RSS vacía")
+
+                rssFeedParser.parse(
+                    inputStream = bodyStream,
+                    podcastId = basePodcast.collectionId,
+                    podcastTitle = basePodcast.collectionName,
+                    podcastAuthor = basePodcast.artistName,
+                    defaultArtworkUrl = basePodcast.artworkUrl
+                )
+            }
+
+            val updatedPodcast = basePodcast.copy(
+                collectionName = basePodcast.collectionName.ifBlank { parsedFeed.channelTitle },
+                artistName = basePodcast.artistName.ifBlank { parsedFeed.channelAuthor },
+                description = parsedFeed.channelDescription.ifBlank { basePodcast.description },
+                artworkUrl = basePodcast.artworkUrl.ifBlank { parsedFeed.channelImageUrl }
+            )
+            podcastDao.upsertPodcast(updatedPodcast)
+
+            val existingEpisodesByGuid = podcastDao.getEpisodesForPodcastOnce(basePodcast.collectionId)
+                .associateBy { it.guid }
+
+            val mergedEpisodes = parsedFeed.episodes.map { remoteEp ->
+                val localEp = existingEpisodesByGuid[remoteEp.guid]
+                if (localEp != null) {
+                    remoteEp.copy(
+                        localFilePath = localEp.localFilePath,
+                        downloadStatus = localEp.downloadStatus,
+                        lastPlayedPositionMs = localEp.lastPlayedPositionMs,
+                        durationMs = localEp.durationMs,
+                        lastPlayedAt = localEp.lastPlayedAt
+                    )
+                } else {
+                    remoteEp
+                }
+            }
+
+            podcastDao.upsertEpisodes(mergedEpisodes)
+            updatedPodcast
+        }
+    }
+
+    suspend fun addCustomPodcastByRssUrl(rssUrl: String): Result<PodcastEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawUrl = rssUrl.trim()
+            if (rawUrl.isBlank()) {
+                throw IllegalArgumentException("La URL del feed RSS no puede estar vacía")
+            }
+
+            val normalizedUrl = if (
+                rawUrl.startsWith("http://", ignoreCase = true) ||
+                rawUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                rawUrl
+            } else {
+                "https://$rawUrl"
+            }
+
+            val existingPodcast = podcastDao.getPodcastByFeedUrl(normalizedUrl)
+            val podcastId = existingPodcast?.collectionId ?: generatePodcastIdFromUrl(normalizedUrl)
+
+            val request = Request.Builder()
+                .url(normalizedUrl)
+                .header("User-Agent", "PodcastApp-Android/1.0")
+                .build()
+
+            val parsedFeed = okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Error HTTP ${response.code} al descargar el feed RSS")
+                }
+                val bodyStream = response.body?.byteStream()
+                    ?: throw IllegalStateException("Respuesta RSS vacía")
+
+                rssFeedParser.parse(
+                    inputStream = bodyStream,
+                    podcastId = podcastId,
+                    podcastTitle = existingPodcast?.collectionName ?: "",
+                    podcastAuthor = existingPodcast?.artistName ?: "",
+                    defaultArtworkUrl = existingPodcast?.artworkUrl ?: ""
+                )
+            }
+
+            if (parsedFeed.episodes.isEmpty() &&
+                parsedFeed.channelDescription.isBlank() &&
+                parsedFeed.channelTitle == "Podcast personalizado"
+            ) {
+                throw IllegalStateException("No se encontró un feed RSS válido en la URL indicada")
+            }
+
+            val subscribedPodcast = PodcastEntity(
+                collectionId = podcastId,
+                collectionName = parsedFeed.channelTitle.ifBlank {
+                    existingPodcast?.collectionName ?: "Podcast personalizado"
+                },
+                artistName = parsedFeed.channelAuthor.ifBlank {
+                    existingPodcast?.artistName ?: "Feed RSS"
+                },
+                artworkUrl = parsedFeed.channelImageUrl.ifBlank {
+                    existingPodcast?.artworkUrl ?: ""
+                },
+                feedUrl = normalizedUrl,
+                primaryGenreName = existingPodcast?.primaryGenreName?.ifBlank { "RSS" } ?: "RSS",
+                description = parsedFeed.channelDescription.ifBlank {
+                    existingPodcast?.description ?: ""
+                },
+                isSubscribed = true,
+                addedAt = System.currentTimeMillis()
+            )
+
+            podcastDao.upsertPodcast(subscribedPodcast)
+
+            val existingEpisodesByGuid = podcastDao.getEpisodesForPodcastOnce(podcastId)
+                .associateBy { it.guid }
+
+            val mergedEpisodes = parsedFeed.episodes.map { remoteEp ->
+                val localEp = existingEpisodesByGuid[remoteEp.guid]
+                if (localEp != null) {
+                    remoteEp.copy(
+                        localFilePath = localEp.localFilePath,
+                        downloadStatus = localEp.downloadStatus,
+                        lastPlayedPositionMs = localEp.lastPlayedPositionMs,
+                        durationMs = localEp.durationMs,
+                        lastPlayedAt = localEp.lastPlayedAt
+                    )
+                } else {
+                    remoteEp
+                }
+            }
+
+            podcastDao.upsertEpisodes(mergedEpisodes)
+            subscribedPodcast
+        }
+    }
+
+    suspend fun toggleSubscription(podcast: PodcastEntity): Boolean = withContext(Dispatchers.IO) {
+        val current = podcastDao.getPodcastById(podcast.collectionId)
+        val newSubscribedState = !(current?.isSubscribed ?: podcast.isSubscribed)
+        val entityToSave = (current ?: podcast).copy(
+            isSubscribed = newSubscribedState,
+            addedAt = System.currentTimeMillis()
+        )
+        podcastDao.upsertPodcast(entityToSave)
+        newSubscribedState
+    }
+
+    suspend fun downloadEpisode(episode: EpisodeEntity): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            podcastDao.upsertEpisode(episode.copy(downloadStatus = DownloadStatus.DOWNLOADING))
+
+            val podcastsDir = File(context.filesDir, "podcasts").apply {
+                if (!exists()) mkdirs()
+            }
+            val safeFileName = hashGuid(episode.guid) + ".mp3"
+            val destinationFile = File(podcastsDir, safeFileName)
+
+            val request = Request.Builder()
+                .url(episode.audioUrl)
+                .header("User-Agent", "PodcastApp-Android/1.0")
+                .build()
+
+            try {
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("Error descargando audio: HTTP ${response.code}")
+                    }
+                    val body = response.body ?: throw IllegalStateException("Audio vacío")
+                    body.byteStream().use { input ->
+                        FileOutputStream(destinationFile).use { output ->
+                            input.copyTo(output, bufferSize = 16 * 1024)
+                        }
+                    }
+                }
+                podcastDao.updateEpisodeDownload(
+                    guid = episode.guid,
+                    status = DownloadStatus.DOWNLOADED,
+                    localPath = destinationFile.absolutePath
+                )
+                destinationFile
+            } catch (e: Exception) {
+                if (destinationFile.exists()) {
+                    destinationFile.delete()
+                }
+                podcastDao.updateEpisodeDownload(
+                    guid = episode.guid,
+                    status = DownloadStatus.FAILED,
+                    localPath = null
+                )
+                throw e
+            }
+        }
+    }
+
+    suspend fun deleteEpisodeDownload(episode: EpisodeEntity) = withContext(Dispatchers.IO) {
+        episode.localFilePath?.let { path ->
+            val file = File(path)
+            if (file.exists()) {
+                file.delete()
+            }
+        }
+        podcastDao.updateEpisodeDownload(
+            guid = episode.guid,
+            status = DownloadStatus.NONE,
+            localPath = null
+        )
+    }
+
+    suspend fun savePlaybackProgress(guid: String, positionMs: Long, durationMs: Long) =
+        withContext(Dispatchers.IO) {
+            podcastDao.updatePlaybackProgress(
+                guid = guid,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                playedAt = System.currentTimeMillis()
+            )
+        }
+
+    private fun hashGuid(guid: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(guid.toByteArray())
+        return digest.joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    private fun generatePodcastIdFromUrl(feedUrl: String): Long {
+        val normalized = feedUrl.trim().lowercase()
+        val bytes = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray())
+        var hash = 0L
+        for (i in 0 until 8) {
+            hash = (hash shl 8) or (bytes[i].toLong() and 0xFFL)
+        }
+        val positiveId = hash and Long.MAX_VALUE
+        return if (positiveId == 0L) 1L else positiveId
+    }
+}

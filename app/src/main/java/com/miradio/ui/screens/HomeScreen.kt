@@ -27,9 +27,6 @@ import com.miradio.ui.viewmodel.RadioViewModel
 fun HomeScreen(viewModel: RadioViewModel) {
     val stations by viewModel.stations.collectAsStateWithLifecycle()
     val currentStation by viewModel.currentStation.collectAsStateWithLifecycle()
-    val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
-    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
-    val error by viewModel.error.collectAsStateWithLifecycle()
 
     var stationToDelete by remember { mutableStateOf<Station?>(null) }
 
@@ -68,30 +65,6 @@ fun HomeScreen(viewModel: RadioViewModel) {
                 }
             }
         }
-
-        if (currentStation != null) {
-            PlayerBar(
-                station = currentStation!!,
-                isPlaying = isPlaying,
-                isLoading = isLoading,
-                onPrevious = { viewModel.playPreviousStation() },
-                onTogglePlayPause = { viewModel.togglePlayPause() },
-                onNext = { viewModel.playNextStation() }
-            )
-        }
-
-        if (error != null) {
-            val isReconnecting = error?.contains("Reconectando") == true
-            Text(
-                text = error ?: "",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isReconnecting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-            )
-        }
     }
 
     stationToDelete?.let { station ->
@@ -119,7 +92,7 @@ fun HomeScreen(viewModel: RadioViewModel) {
 }
 
 @Composable
-private fun PlayerBar(
+fun RadioPlayerBar(
     station: Station,
     isPlaying: Boolean,
     isLoading: Boolean,

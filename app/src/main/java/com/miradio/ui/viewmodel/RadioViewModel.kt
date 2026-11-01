@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
@@ -18,7 +19,6 @@ import com.miradio.data.model.StationBackup
 import com.miradio.data.stream.StationStreamOverrides
 import com.miradio.data.stream.StreamResolver
 import com.miradio.service.RadioService
-import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,7 +28,9 @@ import kotlinx.coroutines.withContext
 
 class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = (application as RadioApp).repository
+    private val radioApp = application as RadioApp
+    private val repository = radioApp.repository
+    private val podcastRepository = radioApp.podcastRepository
 
     private val _stations = MutableStateFlow<List<Station>>(emptyList())
     val stations: StateFlow<List<Station>> = _stations.asStateFlow()
@@ -48,6 +50,9 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private var mediaController: MediaController? = null
     private var pendingStation: Station? = null
     private var hasAutoPlayed = false
+
+    // Callback para pausar el reproductor de podcasts cuando se active la radio
+    var onRadioPlayStarted: (() -> Unit)? = null
 
     init {
         viewModelScope.launch {
@@ -94,6 +99,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             mediaController = controller
             controller.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (_currentStation.value == null && isPlaying) return
                     _isPlaying.value = isPlaying
                     if (isPlaying) {
                         _error.value = null
@@ -102,6 +108,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (_currentStation.value == null && playbackState != Player.STATE_IDLE) return
                     _isLoading.value = playbackState == Player.STATE_BUFFERING
                     if (playbackState == Player.STATE_READY) {
                         _error.value = null
@@ -112,6 +119,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    if (_currentStation.value == null) return
                     _error.value = "Reconectando señal..."
                     _isLoading.value = true
                     _isPlaying.value = false
@@ -138,6 +146,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playStation(station: Station) {
+        onRadioPlayStarted?.invoke()
         _currentStation.value = station
         _error.value = null
 
@@ -206,6 +215,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
                 controller.pause()
             } else {
                 if (_currentStation.value != null) {
+                    onRadioPlayStarted?.invoke()
                     controller.play()
                 }
             }
@@ -253,8 +263,10 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         return _stations.value.any { it.stationuuid == stationUuid }
     }
 
-    fun exportBackupJson(): String {
-        return StationBackup.toJson(_stations.value)
+    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
+        val podcasts = podcastRepository.getAllSubscribedPodcastsOnce()
+        val episodes = podcastRepository.getAllPlayedEpisodesOnce()
+        StationBackup.toJson(_stations.value, podcasts, episodes)
     }
 
     suspend fun writeBackup(uri: Uri, json: String): Boolean = withContext(Dispatchers.IO) {
@@ -277,17 +289,27 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val backup = runCatching { StationBackup.fromJson(json) }
                 .getOrNull()
-                ?.takeIf { it.app == "MiRadio" && it.stations.isNotEmpty() }
-            if (backup == null) {
+                ?.takeIf { it.app == "MiRadio" }
+            if (backup == null || (backup.stations.isEmpty() && backup.podcasts.isEmpty())) {
                 withContext(Dispatchers.Main) {
-                    onResult(false, "Archivo no válido")
+                    onResult(false, "Archivo no válido o sin datos")
                 }
                 return@launch
             }
-            val count = backup.stations.size
-            repository.replaceAll(backup.stations)
+
+            if (backup.stations.isNotEmpty()) {
+                repository.replaceAll(backup.stations)
+            }
+
+            if (backup.podcasts.isNotEmpty() || backup.episodeHistory.isNotEmpty()) {
+                podcastRepository.restoreBackupData(backup.podcasts, backup.episodeHistory)
+            }
+
+            val stationCount = backup.stations.size
+            val podcastCount = backup.podcasts.size
+
             withContext(Dispatchers.Main) {
-                onResult(true, "Importadas $count emisoras")
+                onResult(true, "Importadas $stationCount emisoras y $podcastCount podcasts")
             }
         }
     }
