@@ -1,5 +1,6 @@
 package com.miradio.podcast.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -46,7 +47,9 @@ data class EpisodeEntity(
     val downloadStatus: String = DownloadStatus.NONE,
     val lastPlayedPositionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val lastPlayedAt: Long? = null
+    val lastPlayedAt: Long? = null,
+    @ColumnInfo(defaultValue = "0")
+    val isCompleted: Boolean = false
 ) {
     val isDownloaded: Boolean
         get() = downloadStatus == DownloadStatus.DOWNLOADED && !localFilePath.isNullOrBlank()

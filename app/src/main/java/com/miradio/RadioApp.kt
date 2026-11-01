@@ -70,6 +70,9 @@ class RadioApp : Application() {
             context = applicationContext,
             onProgressUpdate = { guid, positionMs, durationMs ->
                 podcastRepository.savePlaybackProgress(guid, positionMs, durationMs)
+            },
+            onEpisodeCompleted = { guid ->
+                podcastRepository.markEpisodeCompleted(guid)
             }
         )
     }
@@ -82,6 +85,9 @@ class RadioApp : Application() {
             CastContext.getSharedInstance(this)
         } catch (_: Exception) {
             // Sin Google Play Services, Cast no disponible
+        }
+        appScope.launch {
+            runCatching { podcastRepository.cleanupStuckDownloads() }
         }
         appScope.launch {
             val dao = database.stationDao()

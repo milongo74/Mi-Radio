@@ -1,6 +1,7 @@
 package com.miradio.ui
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -92,6 +93,32 @@ fun RadioScreen(
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // Botón Atrás del sistema: navegar dentro de la app antes de salir
+    // (detalle de podcast -> lista, sub-pestañas -> inicio, Podcasts -> Radio).
+    BackHandler(
+        enabled = (currentMode == MainMode.PODCASTS) || radioSubTab != 0
+    ) {
+        when {
+            currentMode == MainMode.PODCASTS && podcastSubTab == 3 -> {
+                podcastViewModel.clearSelectedPodcast()
+                podcastSubTab = 0
+            }
+            currentMode == MainMode.PODCASTS && podcastSubTab != 0 -> podcastSubTab = 0
+            currentMode == MainMode.PODCASTS -> currentMode = MainMode.RADIO
+            radioSubTab != 0 -> radioSubTab = 0
+        }
+    }
+
+    // Tras una muerte del proceso el podcast seleccionado no se restaura: evitar detalle vacío
+    LaunchedEffect(podcastSubTab, selectedPodcast) {
+        if (podcastSubTab == 3 && selectedPodcast == null) {
+            kotlinx.coroutines.delay(500)
+            if (podcastViewModel.selectedPodcast.value == null) {
+                podcastSubTab = 0
+            }
+        }
+    }
 
     LaunchedEffect(podcastSnackbarMessage) {
         podcastSnackbarMessage?.let { msg ->

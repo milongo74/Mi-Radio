@@ -1,4 +1,4 @@
-﻿package com.miradio.podcast.ui.components
+package com.miradio.podcast.ui.components
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -109,7 +109,7 @@ fun PodcastRowItem(
             IconButton(onClick = onToggleFavorite) {
                 Icon(
                     imageVector = if (podcast.isSubscribed) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                    contentDescription = if (podcast.isSubscribed) "Quitar de favoritos" else "AÃ±adir a favoritos",
+                    contentDescription = if (podcast.isSubscribed) "Quitar de favoritos" else "Añadir a favoritos",
                     tint = if (podcast.isSubscribed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -180,16 +180,24 @@ fun EpisodeRowItem(
                         }
                         if (episode.duration.isNotBlank()) {
                             Text(
-                                text = " â€¢ ${episode.duration}",
+                                text = " • ${episode.duration}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         if (episode.isDownloaded) {
                             Text(
-                                text = " â€¢ Offline",
+                                text = " • Offline",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (episode.isCompleted) {
+                            Text(
+                                text = " • Escuchado",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }

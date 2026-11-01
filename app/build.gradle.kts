@@ -64,6 +64,11 @@ android {
     }
 }
 
+ksp {
+    // Exporta el esquema de Room para versionar y validar migraciones
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 dependencies {
     // Compose
     implementation(platform("androidx.compose:compose-bom:2024.09.03"))

@@ -7,8 +7,11 @@ import com.miradio.podcast.data.local.PodcastDao
 import com.miradio.podcast.data.local.PodcastEntity
 import com.miradio.podcast.data.remote.ItunesSearchApi
 import com.miradio.podcast.data.remote.RssFeedParser
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,6 +26,8 @@ class PodcastRepository(
     private val okHttpClient: OkHttpClient,
     private val rssFeedParser: RssFeedParser
 ) {
+
+    private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val subscribedPodcasts: Flow<List<PodcastEntity>> = podcastDao.observeSubscribedPodcasts()
     val downloadedEpisodes: Flow<List<EpisodeEntity>> = podcastDao.observeDownloadedEpisodes()
@@ -129,7 +134,8 @@ class PodcastRepository(
                         downloadStatus = localEp.downloadStatus,
                         lastPlayedPositionMs = localEp.lastPlayedPositionMs,
                         durationMs = localEp.durationMs,
-                        lastPlayedAt = localEp.lastPlayedAt
+                        lastPlayedAt = localEp.lastPlayedAt,
+                        isCompleted = localEp.isCompleted
                     )
                 } else {
                     remoteEp
@@ -221,7 +227,8 @@ class PodcastRepository(
                         downloadStatus = localEp.downloadStatus,
                         lastPlayedPositionMs = localEp.lastPlayedPositionMs,
                         durationMs = localEp.durationMs,
-                        lastPlayedAt = localEp.lastPlayedAt
+                        lastPlayedAt = localEp.lastPlayedAt,
+                        isCompleted = localEp.isCompleted
                     )
                 } else {
                     remoteEp
@@ -246,7 +253,12 @@ class PodcastRepository(
 
     suspend fun downloadEpisode(episode: EpisodeEntity): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            podcastDao.upsertEpisode(episode.copy(downloadStatus = DownloadStatus.DOWNLOADING))
+            // Actualizar solo el estado de descarga (no sobrescribir progreso con una copia antigua)
+            podcastDao.updateEpisodeDownload(
+                guid = episode.guid,
+                status = DownloadStatus.DOWNLOADING,
+                localPath = null
+            )
 
             val podcastsDir = File(context.filesDir, "podcasts").apply {
                 if (!exists()) mkdirs()
@@ -314,6 +326,37 @@ class PodcastRepository(
                 playedAt = System.currentTimeMillis()
             )
         }
+
+    suspend fun markEpisodeCompleted(guid: String) = withContext(Dispatchers.IO) {
+        podcastDao.markEpisodeCompleted(guid)
+    }
+
+    /**
+     * Lanza la descarga en un ámbito de aplicación (no ligado a la pantalla/ViewModel),
+     * para que no se cancele al salir de la Activity.
+     */
+    fun downloadEpisodeInBackground(
+        episode: EpisodeEntity,
+        onComplete: (Result<File>) -> Unit
+    ) {
+        downloadScope.launch {
+            onComplete(downloadEpisode(episode))
+        }
+    }
+
+    /** Al arrancar: las descargas que quedaron en DOWNLOADING (proceso muerto) se limpian. */
+    suspend fun cleanupStuckDownloads() = withContext(Dispatchers.IO) {
+        podcastDao.getStuckDownloads().forEach { ep ->
+            File(File(context.filesDir, "podcasts"), hashGuid(ep.guid) + ".mp3").let { partial ->
+                if (partial.exists()) partial.delete()
+            }
+            podcastDao.updateEpisodeDownload(
+                guid = ep.guid,
+                status = DownloadStatus.NONE,
+                localPath = null
+            )
+        }
+    }
 
     private fun hashGuid(guid: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(guid.toByteArray())

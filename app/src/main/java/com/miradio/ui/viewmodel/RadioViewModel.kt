@@ -287,29 +287,27 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importBackup(json: String, onResult: (Boolean, String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            val backup = runCatching { StationBackup.fromJson(json) }
-                .getOrNull()
-                ?.takeIf { it.app == "MiRadio" }
-            if (backup == null || (backup.stations.isEmpty() && backup.podcasts.isEmpty())) {
-                withContext(Dispatchers.Main) {
-                    onResult(false, "Archivo no válido o sin datos")
+            val result = runCatching {
+                val backup = StationBackup.fromJson(json).takeIf { it.app == "MiRadio" }
+                if (backup == null || (backup.stations.isEmpty() && backup.podcasts.isEmpty())) {
+                    return@runCatching false to "Archivo no válido o sin datos"
                 }
-                return@launch
-            }
 
-            if (backup.stations.isNotEmpty()) {
-                repository.replaceAll(backup.stations)
-            }
+                if (backup.stations.isNotEmpty()) {
+                    repository.replaceAll(backup.stations)
+                }
 
-            if (backup.podcasts.isNotEmpty() || backup.episodeHistory.isNotEmpty()) {
-                podcastRepository.restoreBackupData(backup.podcasts, backup.episodeHistory)
-            }
+                if (backup.podcasts.isNotEmpty() || backup.episodeHistory.isNotEmpty()) {
+                    podcastRepository.restoreBackupData(backup.podcasts, backup.episodeHistory)
+                }
 
-            val stationCount = backup.stations.size
-            val podcastCount = backup.podcasts.size
+                true to "Importadas ${backup.stations.size} emisoras y ${backup.podcasts.size} podcasts"
+            }.getOrElse { e ->
+                false to "Error al importar: ${e.localizedMessage ?: "formato desconocido"}"
+            }
 
             withContext(Dispatchers.Main) {
-                onResult(true, "Importadas $stationCount emisoras y $podcastCount podcasts")
+                onResult(result.first, result.second)
             }
         }
     }

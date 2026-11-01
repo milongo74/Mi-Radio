@@ -8,7 +8,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.miradio.data.model.Station
 
-@Database(entities = [Station::class], version = 2, exportSchema = false)
+@Database(entities = [Station::class], version = 2, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun stationDao(): StationDao

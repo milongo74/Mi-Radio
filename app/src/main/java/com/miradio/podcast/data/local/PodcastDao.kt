@@ -64,6 +64,13 @@ interface PodcastDao {
     @Query("UPDATE episodes SET downloadStatus = :status, localFilePath = :localPath WHERE guid = :guid")
     suspend fun updateEpisodeDownload(guid: String, status: String, localPath: String?)
 
+    /** Descargas interrumpidas (proceso muerto) que se quedaron en DOWNLOADING. */
+    @Query("SELECT * FROM episodes WHERE downloadStatus = 'DOWNLOADING'")
+    suspend fun getStuckDownloads(): List<EpisodeEntity>
+
+    @Query("UPDATE episodes SET isCompleted = 1, lastPlayedPositionMs = 0, lastPlayedAt = :playedAt WHERE guid = :guid")
+    suspend fun markEpisodeCompleted(guid: String, playedAt: Long = System.currentTimeMillis())
+
     // --- Historial de Reproducción ---
 
     @Query("SELECT * FROM episodes WHERE lastPlayedAt IS NOT NULL ORDER BY lastPlayedAt DESC LIMIT 50")

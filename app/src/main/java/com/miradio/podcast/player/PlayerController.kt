@@ -45,7 +45,8 @@ data class PlaybackUiState(
 
 class PlayerController(
     private val context: Context,
-    private val onProgressUpdate: suspend (guid: String, positionMs: Long, durationMs: Long) -> Unit
+    private val onProgressUpdate: suspend (guid: String, positionMs: Long, durationMs: Long) -> Unit,
+    private val onEpisodeCompleted: suspend (guid: String) -> Unit = {}
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -59,6 +60,12 @@ class PlayerController(
     private var lastSavedSecond: Long = -1L
     private var isPodcastCastActive: Boolean = false
 
+    // Petición de reproducción local recibida antes de que el MediaController conecte
+    private var pendingLocalPrepare: (() -> Unit)? = null
+
+    // Evita marcar dos veces el mismo episodio como completado (local + Cast)
+    private var completedGuid: String? = null
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (_playbackState.value.isCasting && isPodcastCastActive) return
@@ -68,6 +75,10 @@ class PlayerController(
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (_playbackState.value.isCasting && isPodcastCastActive) return
+            if (playbackState == Player.STATE_ENDED) {
+                handleEpisodeEnded()
+                return
+            }
             val buffering = playbackState == Player.STATE_BUFFERING
             val duration = mediaController?.duration?.coerceAtLeast(0L) ?: 0L
             _playbackState.update {
@@ -84,6 +95,12 @@ class PlayerController(
             if (!isPodcastCastActive) return
             val client = currentCastSession?.remoteMediaClient ?: return
             val playerState = client.playerState
+            if (playerState == MediaStatus.PLAYER_STATE_IDLE &&
+                client.idleReason == MediaStatus.IDLE_REASON_FINISHED
+            ) {
+                handleEpisodeEnded()
+                return
+            }
             val isPlaying = playerState == MediaStatus.PLAYER_STATE_PLAYING
             val isBuffering = playerState == MediaStatus.PLAYER_STATE_BUFFERING ||
                 playerState == MediaStatus.PLAYER_STATE_LOADING
@@ -144,6 +161,10 @@ class PlayerController(
                 try {
                     mediaController = controllerFuture.get()?.apply {
                         addListener(playerListener)
+                    }
+                    pendingLocalPrepare?.let { pending ->
+                        pendingLocalPrepare = null
+                        pending()
                     }
                 } catch (_: Exception) {
                 }
@@ -221,10 +242,21 @@ class PlayerController(
 
     fun playEpisode(episode: EpisodeEntity) {
         isPodcastCastActive = true
-        val resumePosition = if (_playbackState.value.currentEpisode?.guid == episode.guid) {
+        completedGuid = null
+        val savedPosition = if (_playbackState.value.currentEpisode?.guid == episode.guid) {
             _playbackState.value.currentPositionMs
         } else {
             episode.lastPlayedPositionMs
+        }
+        // Si el episodio se quedó en los últimos segundos (o terminó), empezar desde el principio
+        val knownDuration = episode.durationMs.takeIf { it > 0 }
+            ?: _playbackState.value.durationMs.takeIf {
+                _playbackState.value.currentEpisode?.guid == episode.guid
+            } ?: 0L
+        val resumePosition = if (knownDuration > 0 && savedPosition >= knownDuration - NEAR_END_MS) {
+            0L
+        } else {
+            savedPosition
         }
 
         _playbackState.update {
@@ -247,7 +279,12 @@ class PlayerController(
         startPositionMs: Long,
         playWhenReady: Boolean
     ) {
-        val controller = mediaController ?: return
+        val controller = mediaController
+        if (controller == null) {
+            // El MediaController aún está conectando: ejecutar en cuanto esté listo
+            pendingLocalPrepare = { prepareLocalEpisode(episode, startPositionMs, playWhenReady) }
+            return
+        }
         val localFile = episode.localFilePath?.let { File(it) }
         val mediaUri = if (episode.isDownloaded && localFile != null && localFile.exists()) {
             Uri.fromFile(localFile)
@@ -339,11 +376,23 @@ class PlayerController(
             }
         } else {
             isPodcastCastActive = true
-            val controller = mediaController ?: return
+            val controller = mediaController
+            if (controller == null) {
+                prepareLocalEpisode(
+                    episode = state.currentEpisode,
+                    startPositionMs = state.currentPositionMs,
+                    playWhenReady = true
+                )
+                return
+            }
             if (controller.isPlaying) {
                 controller.pause()
             } else {
-                if (controller.playbackState == Player.STATE_IDLE || controller.mediaItemCount == 0) {
+                if (controller.playbackState == Player.STATE_IDLE ||
+                    controller.playbackState == Player.STATE_ENDED ||
+                    controller.mediaItemCount == 0
+                ) {
+                    completedGuid = null
                     prepareLocalEpisode(
                         episode = state.currentEpisode,
                         startPositionMs = state.currentPositionMs,
@@ -353,6 +402,25 @@ class PlayerController(
                     controller.play()
                 }
             }
+        }
+    }
+
+    /** Fin del episodio (local o Cast): posición a 0 y marca de escuchado. */
+    private fun handleEpisodeEnded() {
+        val ep = _playbackState.value.currentEpisode ?: return
+        if (completedGuid == ep.guid) return
+        completedGuid = ep.guid
+        lastSavedSecond = -1L
+        _playbackState.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                currentPositionMs = 0L,
+                currentEpisode = ep.copy(isCompleted = true, lastPlayedPositionMs = 0L)
+            )
+        }
+        scope.launch {
+            runCatching { onEpisodeCompleted(ep.guid) }
         }
     }
 
@@ -421,6 +489,8 @@ class PlayerController(
     private fun updateProgressFromLocalPlayer() {
         val controller = mediaController ?: return
         if (_playbackState.value.currentEpisode == null) return
+        // Tras terminar, mantener la posición a 0 (no la del final del audio)
+        if (controller.playbackState == Player.STATE_ENDED) return
         val pos = controller.currentPosition.coerceAtLeast(0L)
         val dur = controller.duration.coerceAtLeast(0L)
         _playbackState.update {
@@ -455,5 +525,9 @@ class PlayerController(
         } catch (_: Exception) {}
         mediaController?.removeListener(playerListener)
         mediaController?.release()
+    }
+
+    companion object {
+        private const val NEAR_END_MS = 10_000L
     }
 }

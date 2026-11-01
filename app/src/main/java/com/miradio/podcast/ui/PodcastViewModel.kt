@@ -214,10 +214,11 @@ class PodcastViewModel(
     fun playEpisode(episode: EpisodeEntity) {
         onPodcastPlayStarted?.invoke()
         playerController.playEpisode(episode)
+        val startPos = playerController.playbackState.value.currentPositionMs
         viewModelScope.launch {
             repository.savePlaybackProgress(
                 guid = episode.guid,
-                positionMs = episode.lastPlayedPositionMs,
+                positionMs = startPos,
                 durationMs = episode.durationMs
             )
         }
@@ -262,13 +263,15 @@ class PodcastViewModel(
                 }
                 else -> {
                     _snackbarMessage.value = "Descargando episodio para uso offline..."
-                    repository.downloadEpisode(episode)
-                        .onSuccess {
-                            _snackbarMessage.value = "Episodio descargado: ${episode.title}"
-                        }
-                        .onFailure { err ->
-                            _snackbarMessage.value = "Error al descargar: ${err.localizedMessage ?: "Error"}"
-                        }
+                    repository.downloadEpisodeInBackground(episode) { result ->
+                        result
+                            .onSuccess {
+                                _snackbarMessage.value = "Episodio descargado: ${episode.title}"
+                            }
+                            .onFailure { err ->
+                                _snackbarMessage.value = "Error al descargar: ${err.localizedMessage ?: "Error"}"
+                            }
+                    }
                 }
             }
         }
