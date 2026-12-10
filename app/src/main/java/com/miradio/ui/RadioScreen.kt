@@ -11,13 +11,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -31,9 +34,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.miradio.BuildConfig
+import com.miradio.update.UpdateUiState
 import com.miradio.podcast.ui.AddRssUiState
 import com.miradio.podcast.ui.PodcastViewModel
+import com.miradio.podcast.ui.components.CastVolumeBar
 import com.miradio.podcast.ui.components.ExpandedPlayerBottomSheet
 import com.miradio.podcast.ui.components.GoogleCastButton
 import com.miradio.podcast.ui.components.MiniPlayerBar
@@ -75,6 +84,8 @@ fun RadioScreen(
     val radioIsLoading by radioViewModel.isLoading.collectAsStateWithLifecycle()
     val radioError by radioViewModel.error.collectAsStateWithLifecycle()
     val sleepTimerMinutesLeft by radioViewModel.sleepTimerMinutesLeft.collectAsStateWithLifecycle()
+    val isDarkMode by radioViewModel.isDarkMode.collectAsStateWithLifecycle()
+    val updateUiState by radioViewModel.updateUiState.collectAsStateWithLifecycle()
 
     // Estados de Podcasts
     val podcastPlaybackState by podcastViewModel.playbackState.collectAsStateWithLifecycle()
@@ -95,6 +106,36 @@ fun RadioScreen(
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var lastAutoLaunchedApkPath by remember { mutableStateOf<String?>(null) }
+
+    // Al volver de Ajustes tras conceder "Instalar apps desconocidas", reevaluar permiso
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                radioViewModel.refreshInstallPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Lanzar el instalador de Android automáticamente al terminar la descarga si ya hay permiso
+    LaunchedEffect(updateUiState) {
+        val ready = updateUiState as? UpdateUiState.ReadyToInstall ?: return@LaunchedEffect
+        if (!ready.needsInstallPermission && lastAutoLaunchedApkPath != ready.apkFile.absolutePath) {
+            lastAutoLaunchedApkPath = ready.apkFile.absolutePath
+            runCatching {
+                context.startActivity(radioViewModel.createInstallIntent(ready.apkFile))
+            }.onFailure {
+                Toast.makeText(
+                    context,
+                    "No se pudo abrir el instalador de Android",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
 
     // Botón Atrás del sistema: navegar dentro de la app antes de salir
     // (detalle de podcast -> lista, sub-pestañas -> inicio, Podcasts -> Radio).
@@ -208,9 +249,21 @@ fun RadioScreen(
                             )
                         }
 
-                        GoogleCastButton()
+                        IconButton(
+                            onClick = { radioViewModel.toggleDarkMode() },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                contentDescription = if (isDarkMode) "Cambiar a modo claro" else "Cambiar a modo oscuro"
+                            )
+                        }
+
+                        GoogleCastButton(isDarkMode = isDarkMode)
 
                         BackupMenu(
+                            isDarkMode = isDarkMode,
+                            onToggleDarkMode = { radioViewModel.toggleDarkMode() },
                             sleepTimerMinutesLeft = sleepTimerMinutesLeft,
                             onOpenSleepTimer = { showSleepTimerDialog = true },
                             onAddRss = {
@@ -222,7 +275,8 @@ fun RadioScreen(
                                 importLauncher.launch(
                                     arrayOf("application/json", "application/octet-stream", "text/plain")
                                 )
-                            }
+                            },
+                            onCheckUpdates = { radioViewModel.checkForUpdates(manual = true) }
                         )
                     }
                 )
@@ -272,32 +326,15 @@ fun RadioScreen(
                     }
                 }
 
-                // Indicador cuando Cast está conectado activamente
+                // Control de volumen e indicador cuando Cast está conectado activamente
                 if (podcastPlaybackState.isCasting) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CastConnected,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Conectado a ${podcastPlaybackState.castDeviceName ?: "Google Home Mini"}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
+                    CastVolumeBar(
+                        deviceName = podcastPlaybackState.castDeviceName,
+                        volume = podcastPlaybackState.castVolume,
+                        isMuted = podcastPlaybackState.isCastMuted,
+                        onVolumeChange = podcastViewModel::setCastVolume,
+                        onToggleMute = podcastViewModel::toggleCastMute
+                    )
                 }
             }
         },
@@ -464,7 +501,9 @@ fun RadioScreen(
             onSeekTo = podcastViewModel::seekTo,
             onSkipBackwardClick = podcastViewModel::skipBackward,
             onSkipForwardClick = podcastViewModel::skipForward,
-            onCycleSpeedClick = podcastViewModel::cyclePlaybackSpeed
+            onCycleSpeedClick = podcastViewModel::cyclePlaybackSpeed,
+            onCastVolumeChange = podcastViewModel::setCastVolume,
+            onToggleCastMute = podcastViewModel::toggleCastMute
         )
     }
 
@@ -504,15 +543,52 @@ fun RadioScreen(
             onDismiss = { showSleepTimerDialog = false }
         )
     }
+
+    UpdateDialog(
+        state = updateUiState,
+        onDownloadAndInstall = { info ->
+            lastAutoLaunchedApkPath = null
+            radioViewModel.startUpdateDownload(info)
+        },
+        onCancelDownload = { radioViewModel.cancelUpdateDownload() },
+        onInstallApk = { apkFile ->
+            runCatching {
+                context.startActivity(radioViewModel.createInstallIntent(apkFile))
+            }.onFailure {
+                Toast.makeText(
+                    context,
+                    "No se pudo abrir el instalador de Android",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        },
+        onOpenInstallSettings = {
+            runCatching {
+                context.startActivity(radioViewModel.createUnknownSourcesSettingsIntent())
+            }.onFailure {
+                Toast.makeText(
+                    context,
+                    "Abre Ajustes > Aplicaciones > Mi Radio > Instalar apps desconocidas",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        },
+        onSkipVersion = { tag -> radioViewModel.skipUpdateVersion(tag) },
+        onRetryCheck = { radioViewModel.checkForUpdates(manual = true) },
+        onDismiss = { radioViewModel.dismissUpdateDialog() }
+    )
 }
 
 @Composable
 private fun BackupMenu(
+    isDarkMode: Boolean,
+    onToggleDarkMode: () -> Unit,
     sleepTimerMinutesLeft: Int?,
     onOpenSleepTimer: () -> Unit,
     onAddRss: () -> Unit,
     onExport: () -> Unit,
-    onImport: () -> Unit
+    onImport: () -> Unit,
+    onCheckUpdates: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -524,6 +600,19 @@ private fun BackupMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false }
         ) {
+            DropdownMenuItem(
+                text = { Text(if (isDarkMode) "Modo claro" else "Modo oscuro") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (isDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onToggleDarkMode()
+                }
+            )
             DropdownMenuItem(
                 text = {
                     val label = if (sleepTimerMinutesLeft != null) {
@@ -557,6 +646,20 @@ private fun BackupMenu(
                 onClick = {
                     expanded = false
                     onImport()
+                }
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Buscar actualizaciones (v${BuildConfig.VERSION_NAME})") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onCheckUpdates()
                 }
             )
         }

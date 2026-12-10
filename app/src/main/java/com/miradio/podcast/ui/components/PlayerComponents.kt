@@ -187,7 +187,9 @@ fun ExpandedPlayerBottomSheet(
     onSeekTo: (Long) -> Unit,
     onSkipBackwardClick: () -> Unit,
     onSkipForwardClick: () -> Unit,
-    onCycleSpeedClick: () -> Unit
+    onCycleSpeedClick: () -> Unit,
+    onCastVolumeChange: (Float) -> Unit = {},
+    onToggleCastMute: () -> Unit = {}
 ) {
     val episode = playbackState.currentEpisode ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -203,29 +205,14 @@ fun ExpandedPlayerBottomSheet(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (playbackState.isCasting) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(20.dp),
+                CastVolumeCard(
+                    deviceName = playbackState.castDeviceName,
+                    volume = playbackState.castVolume,
+                    isMuted = playbackState.isCastMuted,
+                    onVolumeChange = onCastVolumeChange,
+                    onToggleMute = onToggleCastMute,
                     modifier = Modifier.padding(bottom = 16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CastConnected,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Reproduciendo en ${playbackState.castDeviceName ?: "Google Home Mini"}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                }
+                )
             }
 
             AsyncImage(

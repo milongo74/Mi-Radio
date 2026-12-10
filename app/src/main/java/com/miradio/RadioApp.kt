@@ -12,6 +12,7 @@ import com.miradio.podcast.data.remote.ItunesSearchApi
 import com.miradio.podcast.data.remote.RssFeedParser
 import com.miradio.podcast.data.repository.PodcastRepository
 import com.miradio.podcast.player.PlayerController
+import com.miradio.update.GitHubUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,6 +73,14 @@ class RadioApp : Application() {
         )
     }
 
+    // --- Actualizaciones automáticas desde GitHub Releases ---
+    val updateManager: GitHubUpdateManager by lazy {
+        GitHubUpdateManager(
+            context = applicationContext,
+            okHttpClient = okHttpClient
+        )
+    }
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -85,6 +94,7 @@ class RadioApp : Application() {
         podcastPlayerController
         appScope.launch {
             runCatching { podcastRepository.cleanupStuckDownloads() }
+            runCatching { updateManager.cleanupCachedUpdates() }
         }
         appScope.launch {
             val dao = database.stationDao()

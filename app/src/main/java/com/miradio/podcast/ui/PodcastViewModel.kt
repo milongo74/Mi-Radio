@@ -249,6 +249,18 @@ class PodcastViewModel(
         playerController.cyclePlaybackSpeed()
     }
 
+    fun setCastVolume(volume: Float) {
+        playerController.setCastVolume(volume)
+    }
+
+    fun setCastMute(mute: Boolean) {
+        playerController.setCastMute(mute)
+    }
+
+    fun toggleCastMute() {
+        playerController.toggleCastMute()
+    }
+
     fun toggleEpisodeDownload(episode: EpisodeEntity) {
         viewModelScope.launch {
             when (episode.downloadStatus) {

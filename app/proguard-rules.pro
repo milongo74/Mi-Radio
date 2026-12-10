@@ -8,4 +8,6 @@
 
 # Gson + Retrofit: StationResponse (respuesta JSON) y la interfaz de radio-browser
 -keep class com.miradio.data.remote.** { *; }
+# Gson: modelos de actualización automática desde GitHub Releases
+-keep class com.miradio.update.** { *; }
 -keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod

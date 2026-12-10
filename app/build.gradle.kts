@@ -11,21 +11,34 @@ android {
 
     val carTarget = providers.gradleProperty("carCompatibilityTarget")
     val carMinify = project.hasProperty("carMinify")
+    val isCarBuild = carTarget.isPresent
+    val carTargetSdkValue = if (isCarBuild) carTarget.get().toInt() else 0
 
     defaultConfig {
         applicationId = "com.miradio"
-        minSdk = if (carTarget.isPresent) 24 else 31
-        targetSdk = if (carTarget.isPresent) carTarget.get().toInt() else 34
+        minSdk = 24
+        targetSdk = if (isCarBuild) carTargetSdkValue else 34
         versionCode = 2
-        versionName = if (carTarget.isPresent) "1.0-coche" else "1.0"
+        versionName = if (isCarBuild) "1.0-coche" else "1.0"
+
+        buildConfigField("boolean", "IS_CAR_BUILD", isCarBuild.toString())
+        buildConfigField("int", "CAR_TARGET_SDK", carTargetSdkValue.toString())
+        buildConfigField("String", "GITHUB_OWNER", "\"milongo74\"")
+        buildConfigField("String", "GITHUB_REPO", "\"Mi-Radio\"")
     }
 
     signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+        }
         create("release") {
             storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+            enableV1Signing = true
+            enableV2Signing = true
         }
     }
 

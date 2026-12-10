@@ -3,6 +3,7 @@ package com.miradio.ui.viewmodel
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.core.content.ContextCompat
@@ -18,12 +19,18 @@ import com.miradio.RadioApp
 import com.miradio.data.model.Station
 import com.miradio.data.model.StationBackup
 import com.miradio.service.RadioService
+import com.miradio.update.UpdateCheckResult
+import com.miradio.update.UpdateInfo
+import com.miradio.update.UpdateUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -31,6 +38,34 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = radioApp.repository
     private val podcastRepository = radioApp.podcastRepository
     private val playbackCoordinator = radioApp.playbackCoordinator
+    private val updateManager = radioApp.updateManager
+
+    private val prefs = application.getSharedPreferences(
+        RadioService.PREFS_NAME,
+        Context.MODE_PRIVATE
+    )
+
+    private val _isDarkMode = MutableStateFlow(
+        if (prefs.contains(KEY_DARK_MODE)) {
+            prefs.getBoolean(KEY_DARK_MODE, true)
+        } else {
+            val nightMode = application.resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK
+            nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+    )
+    val isDarkMode: StateFlow<Boolean> = _isDarkMode.asStateFlow()
+
+    fun toggleDarkMode() {
+        val next = !_isDarkMode.value
+        _isDarkMode.value = next
+        prefs.edit().putBoolean(KEY_DARK_MODE, next).apply()
+    }
+
+    fun setDarkMode(enabled: Boolean) {
+        _isDarkMode.value = enabled
+        prefs.edit().putBoolean(KEY_DARK_MODE, enabled).apply()
+    }
 
     private val _stations = MutableStateFlow<List<Station>>(emptyList())
     val stations: StateFlow<List<Station>> = _stations.asStateFlow()
@@ -49,8 +84,22 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
 
     val sleepTimerMinutesLeft: StateFlow<Int?> = playbackCoordinator.sleepTimerMinutesLeft
 
+    private val _updateUiState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val updateUiState: StateFlow<UpdateUiState> = _updateUiState.asStateFlow()
+
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
+
     fun setSleepTimer(minutes: Int?) {
         playbackCoordinator.setSleepTimer(minutes)
+    }
+
+    fun setCastVolume(volume: Float) {
+        radioApp.podcastPlayerController.setCastVolume(volume)
+    }
+
+    fun toggleCastMute() {
+        radioApp.podcastPlayerController.toggleCastMute()
     }
 
     private var mediaController: MediaController? = null
@@ -74,6 +123,7 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         initMediaController()
+        checkForUpdates(manual = false)
     }
 
     private fun checkAutoPlay() {
@@ -322,9 +372,140 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun checkForUpdates(manual: Boolean) {
+        if (!manual) {
+            val lastCheck = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+            if (System.currentTimeMillis() - lastCheck < AUTO_CHECK_INTERVAL_MS) {
+                return
+            }
+        }
+        if (updateCheckJob?.isActive == true || updateDownloadJob?.isActive == true) {
+            return
+        }
+
+        updateCheckJob = viewModelScope.launch {
+            if (manual) {
+                _updateUiState.value = UpdateUiState.Checking
+            }
+            val result = updateManager.checkForUpdate()
+            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, System.currentTimeMillis()).apply()
+
+            when (result) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    val skippedTag = prefs.getString(KEY_SKIPPED_UPDATE_TAG, null)
+                    if (!manual && skippedTag == result.info.versionTag) {
+                        _updateUiState.value = UpdateUiState.Idle
+                    } else {
+                        _updateUiState.value = UpdateUiState.Available(
+                            info = result.info,
+                            isAutoCheck = !manual
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateUiState.value = if (manual) {
+                        UpdateUiState.UpToDate(result.currentVersion)
+                    } else {
+                        UpdateUiState.Idle
+                    }
+                }
+                is UpdateCheckResult.NoCompatibleAsset -> {
+                    _updateUiState.value = if (manual) {
+                        val variant = if (result.isCarBuild) "la versión coche" else "la versión normal"
+                        UpdateUiState.Error(
+                            "Se encontró la versión ${result.remoteTag} en GitHub, pero todavía no incluye un APK compatible para $variant."
+                        )
+                    } else {
+                        UpdateUiState.Idle
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _updateUiState.value = if (manual) {
+                        UpdateUiState.Error(result.message)
+                    } else {
+                        UpdateUiState.Idle
+                    }
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownload(info: UpdateInfo) {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _updateUiState.value = UpdateUiState.Downloading(
+                info = info,
+                downloadedBytes = 0L,
+                totalBytes = info.sizeBytes
+            )
+            try {
+                val apkFile = updateManager.downloadApk(info) { downloaded, total ->
+                    _updateUiState.value = UpdateUiState.Downloading(
+                        info = info,
+                        downloadedBytes = downloaded,
+                        totalBytes = total
+                    )
+                }
+                val needsPermission = !updateManager.canInstallPackages()
+                _updateUiState.value = UpdateUiState.ReadyToInstall(
+                    info = info,
+                    apkFile = apkFile,
+                    needsInstallPermission = needsPermission
+                )
+            } catch (_: CancellationException) {
+                _updateUiState.value = UpdateUiState.Idle
+            } catch (e: Exception) {
+                _updateUiState.value = UpdateUiState.Error(
+                    message = e.localizedMessage ?: "Error al descargar la actualización.",
+                    info = info
+                )
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _updateUiState.value = UpdateUiState.Idle
+    }
+
+    fun dismissUpdateDialog() {
+        if (_updateUiState.value !is UpdateUiState.Downloading) {
+            updateCheckJob?.cancel()
+            _updateUiState.value = UpdateUiState.Idle
+        }
+    }
+
+    fun skipUpdateVersion(versionTag: String) {
+        prefs.edit().putString(KEY_SKIPPED_UPDATE_TAG, versionTag).apply()
+        _updateUiState.value = UpdateUiState.Idle
+    }
+
+    fun refreshInstallPermission() {
+        val current = _updateUiState.value
+        if (current is UpdateUiState.ReadyToInstall && current.needsInstallPermission) {
+            if (updateManager.canInstallPackages()) {
+                _updateUiState.value = current.copy(needsInstallPermission = false)
+            }
+        }
+    }
+
+    fun createInstallIntent(apkFile: File): Intent = updateManager.createInstallIntent(apkFile)
+
+    fun createUnknownSourcesSettingsIntent(): Intent = updateManager.createUnknownSourcesSettingsIntent()
+
     override fun onCleared() {
+        updateCheckJob?.cancel()
+        updateDownloadJob?.cancel()
         playbackCoordinator.unregisterRadioStopHandler(stopForPodcastHandler)
         mediaController?.release()
         super.onCleared()
+    }
+
+    companion object {
+        const val KEY_DARK_MODE = "is_dark_mode"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        private const val KEY_SKIPPED_UPDATE_TAG = "skipped_update_tag"
+        private const val AUTO_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
     }
 }

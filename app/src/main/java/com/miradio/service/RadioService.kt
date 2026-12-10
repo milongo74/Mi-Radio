@@ -7,18 +7,30 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.KeyEvent
+import androidx.annotation.OptIn
 import androidx.media3.cast.CastPlayer
+import androidx.media3.cast.DefaultMediaItemConverter
+import androidx.media3.cast.MediaItemConverter
+import androidx.media3.cast.RemoteCastPlayer
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.PlayerTransferState
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -27,6 +39,10 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import com.google.android.gms.cast.MediaInfo
+import com.google.android.gms.cast.MediaQueueItem
+import com.google.android.gms.cast.MediaStatus
+import com.google.android.gms.cast.framework.CastContext
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.miradio.MainActivity
@@ -44,6 +60,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
+@OptIn(UnstableApi::class)
 class RadioService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
@@ -54,21 +71,29 @@ class RadioService : MediaSessionService() {
     private var stationsList: List<Station> = emptyList()
     private var currentStationUuid: String? = null
     private var currentStationSnapshot: Station? = null
+    private var currentResolvedStreamUrl: String? = null
     private var playJob: Job? = null
 
     private var playbackCoordinator: PlaybackCoordinator? = null
     private val stopForPodcastHandler: () -> Unit = {
-        serviceScope.launch {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             stopForPodcast()
+        } else {
+            serviceScope.launch {
+                stopForPodcast()
+            }
         }
     }
 
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var castWakeLock: PowerManager.WakeLock? = null
     private var reconnectJob: Job? = null
     private var bufferingWatchdogJob: Job? = null
     private var stableReadyJob: Job? = null
     private var userWantsPlayback = false
+    private var wasPlayingOnCast = false
     private var retryAttempt = 0
     private var hasReachedReadyForCurrentItem = false
     private val bufferingTimestamps = ArrayDeque<Long>()
@@ -120,12 +145,16 @@ class RadioService : MediaSessionService() {
                 true
             )
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+
+        initPowerAndWifiLocks()
 
         // Vigilar el reproductor local para cortar al instante bucles de oscilación AudioTrack
         // o cierres silenciosos (EOF) del stream HTTP tras largos periodos de reproducción
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (isRemotePlaybackActive()) return
                 when (playbackState) {
                     Player.STATE_READY -> {
                         bufferingWatchdogJob?.cancel()
@@ -182,8 +211,55 @@ class RadioService : MediaSessionService() {
         })
 
         val basePlayer: Player = try {
+            val remotePlayer = RemoteCastPlayer.Builder(this)
+                .setMediaItemConverter(LiveRadioMediaItemConverter())
+                .build()
             CastPlayer.Builder(this)
                 .setLocalPlayer(exoPlayer)
+                .setRemotePlayer(remotePlayer)
+                .setTransferCallback { sourcePlayer, targetPlayer ->
+                    if (targetPlayer === exoPlayer) {
+                        // Cast -> Local (desconexión o suspensión temporal de Wi-Fi):
+                        // Nunca reproducir automáticamente en el altavoz del teléfono.
+                        wasPlayingOnCast = sourcePlayer.playWhenReady || userWantsPlayback
+                        userWantsPlayback = false
+                        hasReachedReadyForCurrentItem = false
+                        bufferingTimestamps.clear()
+                        reconnectJob?.cancel()
+                        bufferingWatchdogJob?.cancel()
+                        stableReadyJob?.cancel()
+                        retryAttempt = 0
+
+                        PlayerTransferState.builderFromPlayer(sourcePlayer)
+                            .setPlayWhenReady(false)
+                            .build()
+                            .setToPlayer(targetPlayer)
+
+                        // Forzar STATE_IDLE en sourcePlayer (RemoteCastPlayer ya tiene remoteMediaClient = null)
+                        // para evitar que CastPlayerImpl.updateActivePlayer() llame a exoPlayer.prepare()
+                        sourcePlayer.stop()
+                        releaseCastLocks()
+                    } else {
+                        // Local -> Cast (inicio de sesión o reanudación tras microcorte Wi-Fi):
+                        val shouldPlay = userWantsPlayback || sourcePlayer.playWhenReady || wasPlayingOnCast
+                        wasPlayingOnCast = false
+                        if (shouldPlay) {
+                            userWantsPlayback = true
+                            acquireCastLocks()
+                        }
+
+                        if (isCastReceiverAlreadyPlayingCurrentStation()) {
+                            // La sesión se ha reanudado y el Nest Mini ya sigue reproduciendo la emisora:
+                            // no enviar queueLoad nuevo para no interrumpir el audio en el altavoz.
+                            sourcePlayer.stop()
+                        } else {
+                            PlayerTransferState.builderFromPlayer(sourcePlayer)
+                                .setPlayWhenReady(shouldPlay)
+                                .build()
+                                .setToPlayer(targetPlayer)
+                        }
+                    }
+                }
                 .build()
         } catch (_: Exception) {
             exoPlayer
@@ -222,6 +298,9 @@ class RadioService : MediaSessionService() {
                 if (isPlaying && currentStationUuid != null) {
                     userWantsPlayback = true
                     reconnectJob?.cancel()
+                    if (isRemotePlaybackActive()) {
+                        acquireCastLocks()
+                    }
                 }
             }
 
@@ -242,6 +321,10 @@ class RadioService : MediaSessionService() {
                     currentStationUuid = basePlayer.currentMediaItem?.mediaId
                 }
                 userWantsPlayback = true
+                wasPlayingOnCast = false
+                if (isRemotePlaybackActive()) {
+                    acquireCastLocks()
+                }
             },
             onMediaItemChosen = { mediaItem ->
                 if (mediaItem.mediaId.isNotBlank()) {
@@ -250,25 +333,31 @@ class RadioService : MediaSessionService() {
                 hasReachedReadyForCurrentItem = false
                 bufferingTimestamps.clear()
                 userWantsPlayback = true
+                wasPlayingOnCast = false
             },
             onPauseOrStop = {
                 userWantsPlayback = false
+                wasPlayingOnCast = false
                 hasReachedReadyForCurrentItem = false
                 bufferingTimestamps.clear()
                 reconnectJob?.cancel()
                 bufferingWatchdogJob?.cancel()
                 stableReadyJob?.cancel()
                 retryAttempt = 0
+                releaseCastLocks()
             },
             onCleared = {
                 currentStationUuid = null
+                currentResolvedStreamUrl = null
                 userWantsPlayback = false
+                wasPlayingOnCast = false
                 hasReachedReadyForCurrentItem = false
                 bufferingTimestamps.clear()
                 reconnectJob?.cancel()
                 bufferingWatchdogJob?.cancel()
                 stableReadyJob?.cancel()
                 retryAttempt = 0
+                releaseCastLocks()
             }
         )
         forwardingPlayer = wrappedPlayer
@@ -290,16 +379,113 @@ class RadioService : MediaSessionService() {
         setupNetworkMonitoring()
     }
 
+    private fun initPowerAndWifiLocks() {
+        try {
+            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val wifiLockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wifiManager?.createWifiLock(wifiLockMode, "MiRadio:CastWifiLock")?.apply {
+                setReferenceCounted(false)
+            }
+        } catch (_: Exception) {
+        }
+
+        try {
+            val powerManager = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            castWakeLock = powerManager?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "MiRadio:CastWakeLock"
+            )?.apply {
+                setReferenceCounted(false)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun acquireCastLocks() {
+        try {
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            if (castWakeLock?.isHeld == false) {
+                castWakeLock?.acquire(4 * 60 * 60 * 1000L) // Máx 4h por sesión continua
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseCastLocks() {
+        try {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            if (castWakeLock?.isHeld == true) {
+                castWakeLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun isRemotePlaybackActive(): Boolean {
+        return player?.deviceInfo?.playbackType == DeviceInfo.PLAYBACK_TYPE_REMOTE
+    }
+
+    private fun isCastSessionConnectedOrResuming(): Boolean {
+        if (isRemotePlaybackActive()) return true
+        return try {
+            val session = CastContext.getSharedInstance(this).sessionManager.currentCastSession
+            session != null && (session.isConnected || session.isConnecting || session.isResuming || session.isSuspended)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isCastReceiverAlreadyPlayingCurrentStation(): Boolean {
+        val targetUuid = currentStationUuid ?: return false
+        val targetUrl = currentResolvedStreamUrl
+        return try {
+            val client = CastContext.getSharedInstance(this)
+                .sessionManager
+                .currentCastSession
+                ?.remoteMediaClient ?: return false
+            val state = client.playerState
+            val isActiveState = state == MediaStatus.PLAYER_STATE_PLAYING ||
+                state == MediaStatus.PLAYER_STATE_BUFFERING ||
+                state == MediaStatus.PLAYER_STATE_LOADING
+            if (!isActiveState) return false
+            val info = client.mediaInfo ?: return false
+            val remoteId = info.contentId.orEmpty()
+            val remoteUrl = info.contentUrl.orEmpty()
+            remoteId == targetUuid ||
+                (!targetUrl.isNullOrBlank() && (remoteUrl == targetUrl || remoteId == targetUrl))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun stopForPodcast() {
         playJob?.cancel()
         userWantsPlayback = false
+        wasPlayingOnCast = false
         currentStationUuid = null
+        currentResolvedStreamUrl = null
         hasReachedReadyForCurrentItem = false
         bufferingTimestamps.clear()
         reconnectJob?.cancel()
         bufferingWatchdogJob?.cancel()
         stableReadyJob?.cancel()
         retryAttempt = 0
+        releaseCastLocks()
         player?.stop()
         player?.clearMediaItems()
     }
@@ -310,10 +496,12 @@ class RadioService : MediaSessionService() {
             networkCallback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     serviceScope.launch {
+                        // Si estamos en Cast o reanudando una sesión Cast, no forzar reconexión desde el móvil
+                        if (isCastSessionConnectedOrResuming() || wasPlayingOnCast) return@launch
                         if (userWantsPlayback && (player?.playbackState == Player.STATE_IDLE || retryAttempt > 0)) {
                             reconnectJob?.cancel()
                             delay(800) // Breve pausa para estabilizar la ruta IP tras salir del túnel
-                            if (userWantsPlayback) {
+                            if (userWantsPlayback && !isCastSessionConnectedOrResuming() && !wasPlayingOnCast) {
                                 reconnectCurrentStation()
                             }
                         }
@@ -329,6 +517,24 @@ class RadioService : MediaSessionService() {
     }
 
     private fun handlePlaybackError() {
+        // Si el reproductor activo es Cast y el receptor sigue reproduciendo o la sesión está suspendida,
+        // no machacar el stream del Nest Mini con recargas desde el teléfono.
+        if (wasPlayingOnCast) return
+        if (isRemotePlaybackActive()) {
+            val shouldRetryCast = try {
+                val client = CastContext.getSharedInstance(this)
+                    .sessionManager
+                    .currentCastSession
+                    ?.remoteMediaClient
+                client != null &&
+                    client.playerState == MediaStatus.PLAYER_STATE_IDLE &&
+                    client.idleReason == MediaStatus.IDLE_REASON_ERROR
+            } catch (_: Exception) {
+                false
+            }
+            if (!shouldRetryCast) return
+        }
+
         val stationUuid = currentStationUuid ?: player?.currentMediaItem?.mediaId
         if (!userWantsPlayback || stationUuid.isNullOrBlank()) return
         currentStationUuid = stationUuid
@@ -343,7 +549,7 @@ class RadioService : MediaSessionService() {
                 else -> 15_000L
             }
             delay(delayMs)
-            if (userWantsPlayback) {
+            if (userWantsPlayback && !wasPlayingOnCast) {
                 reconnectCurrentStation()
             }
         }
@@ -380,10 +586,14 @@ class RadioService : MediaSessionService() {
     fun playStation(station: Station) {
         playbackCoordinator?.onRadioStarted()
         userWantsPlayback = true
+        wasPlayingOnCast = false
         currentStationUuid = station.stationuuid
         currentStationSnapshot = station
         hasReachedReadyForCurrentItem = false
         bufferingTimestamps.clear()
+        if (isRemotePlaybackActive()) {
+            acquireCastLocks()
+        }
 
         // Guardar última emisora para auto-play al reiniciar (única fuente de verdad - A1)
         try {
@@ -400,15 +610,20 @@ class RadioService : MediaSessionService() {
             val overriddenUrl = StationStreamOverrides.getStreamUrl(originalUrl, station.stationuuid)
             val streamUrl = StreamResolver.resolve(overriddenUrl)
             if (streamUrl.isNotBlank() && userWantsPlayback && currentStationUuid == station.stationuuid) {
+                currentResolvedStreamUrl = streamUrl
+                val metadataBuilder = MediaMetadata.Builder()
+                    .setTitle(station.name)
+                    .setArtist(station.country.ifBlank { "Mi Radio" })
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
+                if (station.favicon.isNotBlank()) {
+                    runCatching { Uri.parse(station.favicon) }.getOrNull()?.let {
+                        metadataBuilder.setArtworkUri(it)
+                    }
+                }
                 val mediaItem = MediaItem.Builder()
                     .setMediaId(station.stationuuid)
                     .setUri(streamUrl)
-                    .setMediaMetadata(
-                        MediaMetadata.Builder()
-                            .setTitle(station.name)
-                            .setArtist(station.country.ifBlank { "Mi Radio" })
-                            .build()
-                    )
+                    .setMediaMetadata(metadataBuilder.build())
                     .build()
                 val p = player ?: return@launch
                 p.setMediaItem(mediaItem)
@@ -431,6 +646,7 @@ class RadioService : MediaSessionService() {
         reconnectJob?.cancel()
         bufferingWatchdogJob?.cancel()
         stableReadyJob?.cancel()
+        releaseCastLocks()
         networkCallback?.let {
             try {
                 connectivityManager?.unregisterNetworkCallback(it)
@@ -579,6 +795,9 @@ class RadioService : MediaSessionService() {
 
         override fun play() {
             onPlayRequested()
+            if (playbackState == Player.STATE_IDLE && mediaItemCount > 0) {
+                prepare()
+            }
             super.play()
         }
 
@@ -633,6 +852,76 @@ class RadioService : MediaSessionService() {
 
         override fun seekToPreviousMediaItem() {
             onPrevious()
+        }
+    }
+
+    /**
+     * Convierte cada emisora en un flujo de audio en directo (STREAM_TYPE_LIVE) para Google Cast,
+     * evitando que DefaultMediaItemConverter fuerce STREAM_TYPE_BUFFERED.
+     */
+    private class LiveRadioMediaItemConverter : MediaItemConverter {
+        private val defaultConverter = DefaultMediaItemConverter()
+
+        override fun toMediaQueueItem(mediaItem: MediaItem): MediaQueueItem {
+            val defaultQueueItem = defaultConverter.toMediaQueueItem(mediaItem)
+            val originalInfo = defaultQueueItem.media ?: return defaultQueueItem
+            val contentUrl = originalInfo.contentUrl
+                ?: mediaItem.localConfiguration?.uri?.toString().orEmpty()
+            val contentId = originalInfo.contentId.ifBlank { contentUrl }
+            val mimeType = originalInfo.contentType
+                ?: mediaItem.localConfiguration?.mimeType
+                ?: inferRadioMimeType(contentUrl)
+
+            val liveInfo = MediaInfo.Builder(contentId)
+                .setStreamType(MediaInfo.STREAM_TYPE_LIVE)
+                .setContentType(mimeType)
+                .setContentUrl(contentUrl)
+                .setStreamDuration(MediaInfo.UNKNOWN_DURATION)
+                .apply {
+                    originalInfo.metadata?.let { setMetadata(it) }
+                    originalInfo.customData?.let { setCustomData(it) }
+                }
+                .build()
+
+            return MediaQueueItem.Builder(liveInfo).build()
+        }
+
+        override fun toMediaItem(mediaQueueItem: MediaQueueItem): MediaItem {
+            return try {
+                defaultConverter.toMediaItem(mediaQueueItem)
+            } catch (_: Exception) {
+                val info = mediaQueueItem.media
+                val url = info?.contentUrl ?: info?.contentId.orEmpty()
+                val id = info?.contentId.orEmpty()
+                val title = info?.metadata
+                    ?.getString(com.google.android.gms.cast.MediaMetadata.KEY_TITLE)
+                    .orEmpty()
+                val artist = info?.metadata
+                    ?.getString(com.google.android.gms.cast.MediaMetadata.KEY_ARTIST)
+                    .orEmpty()
+                MediaItem.Builder()
+                    .setMediaId(id)
+                    .setUri(url)
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(title)
+                            .setArtist(artist)
+                            .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
+                            .build()
+                    )
+                    .build()
+            }
+        }
+
+        private fun inferRadioMimeType(url: String): String {
+            val clean = url.substringBefore('?').lowercase()
+            return when {
+                clean.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
+                clean.endsWith(".aac") -> MimeTypes.AUDIO_AAC
+                clean.endsWith(".ogg") || clean.endsWith(".opus") -> MimeTypes.AUDIO_OGG
+                clean.endsWith(".flac") -> MimeTypes.AUDIO_FLAC
+                else -> MimeTypes.AUDIO_MPEG
+            }
         }
     }
 

@@ -12,8 +12,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.miradio.player.ActiveAudioSource
 import com.miradio.podcast.ui.PodcastViewModel
 import com.miradio.ui.RadioScreen
@@ -38,7 +40,8 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermission()
 
         setContent {
-            MiRadioTheme {
+            val isDarkMode by radioViewModel.isDarkMode.collectAsStateWithLifecycle()
+            MiRadioTheme(darkTheme = isDarkMode) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background

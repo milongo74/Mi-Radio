@@ -8,6 +8,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.google.android.gms.cast.Cast
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata as CastMediaMetadata
@@ -42,7 +43,9 @@ data class PlaybackUiState(
     val durationMs: Long = 0L,
     val playbackSpeed: Float = 1.0f,
     val isCasting: Boolean = false,
-    val castDeviceName: String? = null
+    val castDeviceName: String? = null,
+    val castVolume: Float = 1.0f,
+    val isCastMuted: Boolean = false
 )
 
 class PlayerController(
@@ -122,6 +125,12 @@ class PlayerController(
         }
     }
 
+    private val castListener = object : Cast.Listener() {
+        override fun onVolumeChanged() {
+            updateCastVolumeState()
+        }
+    }
+
     private val castSessionListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarting(session: CastSession) {}
 
@@ -193,8 +202,14 @@ class PlayerController(
     }
 
     private fun attachCastSession(session: CastSession, handoffCurrentMedia: Boolean) {
+        try {
+            currentCastSession?.removeCastListener(castListener)
+        } catch (_: Exception) {}
         currentCastSession?.remoteMediaClient?.unregisterCallback(remoteMediaClientCallback)
         currentCastSession = session
+        try {
+            session.addCastListener(castListener)
+        } catch (_: Exception) {}
         session.remoteMediaClient?.registerCallback(remoteMediaClientCallback)
 
         val deviceName = session.castDevice?.friendlyName ?: "Google Home / Cast"
@@ -205,6 +220,7 @@ class PlayerController(
                 castDeviceName = deviceName
             )
         }
+        updateCastVolumeState()
 
         if (isPodcastCastActive) {
             val currentEp = _playbackState.value.currentEpisode
@@ -227,6 +243,9 @@ class PlayerController(
         } else {
             _playbackState.value.currentPositionMs
         }
+        try {
+            currentCastSession?.removeCastListener(castListener)
+        } catch (_: Exception) {}
         currentCastSession?.remoteMediaClient?.unregisterCallback(remoteMediaClientCallback)
         currentCastSession = null
 
@@ -530,9 +549,49 @@ class PlayerController(
         }
     }
 
+    private fun updateCastVolumeState() {
+        val session = currentCastSession ?: return
+        try {
+            val vol = session.volume.toFloat().coerceIn(0f, 1f)
+            val muted = session.isMute
+            _playbackState.update {
+                it.copy(
+                    castVolume = vol,
+                    isCastMuted = muted
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun setCastVolume(volume: Float) {
+        val safeVol = volume.coerceIn(0f, 1f)
+        _playbackState.update { it.copy(castVolume = safeVol, isCastMuted = false) }
+        try {
+            currentCastSession?.volume = safeVol.toDouble()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun setCastMute(mute: Boolean) {
+        _playbackState.update { it.copy(isCastMuted = mute) }
+        try {
+            currentCastSession?.isMute = mute
+        } catch (_: Exception) {
+        }
+    }
+
+    fun toggleCastMute() {
+        val nextMute = !_playbackState.value.isCastMuted
+        setCastMute(nextMute)
+    }
+
     fun release() {
         progressPollingJob?.cancel()
         playbackCoordinator.unregisterPodcastPauseHandler(pauseForRadioHandler)
+        try {
+            currentCastSession?.removeCastListener(castListener)
+        } catch (_: Exception) {}
         try {
             castContext?.sessionManager?.removeSessionManagerListener(
                 castSessionListener,
