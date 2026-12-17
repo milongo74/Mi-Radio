@@ -7,6 +7,8 @@ import com.miradio.podcast.data.local.PodcastDao
 import com.miradio.podcast.data.local.PodcastEntity
 import com.miradio.podcast.data.remote.ItunesSearchApi
 import com.miradio.podcast.data.remote.RssFeedParser
+import com.miradio.sync.SyncEpisode
+import com.miradio.sync.SyncPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,7 +26,9 @@ class PodcastRepository(
     private val podcastDao: PodcastDao,
     private val itunesApi: ItunesSearchApi,
     private val okHttpClient: OkHttpClient,
-    private val rssFeedParser: RssFeedParser
+    private val rssFeedParser: RssFeedParser,
+    private val syncPrefs: SyncPreferences? = null,
+    private val onSyncNeeded: ((immediate: Boolean) -> Unit)? = null
 ) {
 
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -37,16 +41,72 @@ class PodcastRepository(
         podcastDao.getAllSubscribedPodcastsOnce()
     }
 
+    suspend fun getAllPodcastsOnce(): List<PodcastEntity> = withContext(Dispatchers.IO) {
+        podcastDao.getAllPodcastsOnce()
+    }
+
     suspend fun getAllPlayedEpisodesOnce(): List<EpisodeEntity> = withContext(Dispatchers.IO) {
         podcastDao.getAllPlayedEpisodesOnce()
+    }
+
+    suspend fun getAllSyncedEpisodesOnce(extraTrackedGuids: Set<String>): List<EpisodeEntity> =
+        withContext(Dispatchers.IO) {
+            val byGuid = LinkedHashMap<String, EpisodeEntity>()
+            podcastDao.getAllSyncedEpisodesOnce().forEach { ep ->
+                byGuid[ep.guid] = ep
+            }
+            val missingGuids = extraTrackedGuids.filter { it !in byGuid }
+            if (missingGuids.isNotEmpty()) {
+                missingGuids.chunked(500).forEach { chunk ->
+                    podcastDao.getEpisodesByGuids(chunk).forEach { ep ->
+                        byGuid[ep.guid] = ep
+                    }
+                }
+            }
+            byGuid.values.toList()
+        }
+
+    /**
+     * Aplica podcasts y estado de episodios recibidos de la nube sin disparar re-sync.
+     * Conserva las descargas locales (localFilePath y downloadStatus) intactas.
+     * Devuelve los podcasts suscritos que aún no tienen episodios cacheados en local.
+     */
+    suspend fun applySyncedPodcastsAndEpisodes(
+        podcasts: List<PodcastEntity>,
+        episodes: List<SyncEpisode>
+    ): List<PodcastEntity> = withContext(Dispatchers.IO) {
+        if (podcasts.isNotEmpty()) {
+            podcastDao.upsertPodcasts(podcasts)
+        }
+        episodes.forEach { syncEp ->
+            val existing = podcastDao.getEpisodeByGuid(syncEp.guid)
+            if (existing != null) {
+                podcastDao.updateEpisodeSyncState(
+                    guid = syncEp.guid,
+                    positionMs = syncEp.lastPlayedPositionMs,
+                    durationMs = syncEp.durationMs,
+                    lastPlayedAt = syncEp.lastPlayedAt,
+                    isCompleted = syncEp.isCompleted
+                )
+            } else {
+                podcastDao.upsertEpisode(syncEp.toEpisodeEntity())
+            }
+        }
+        podcasts.filter { podcast ->
+            podcast.isSubscribed &&
+                podcast.feedUrl.isNotBlank() &&
+                podcastDao.getEpisodeCountForPodcast(podcast.collectionId) == 0
+        }
     }
 
     suspend fun restoreBackupData(
         podcasts: List<PodcastEntity>,
         episodes: List<EpisodeEntity>
     ) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
         if (podcasts.isNotEmpty()) {
             podcastDao.upsertPodcasts(podcasts)
+            podcasts.forEach { syncPrefs?.markPodcastChanged(it.collectionId, now) }
         }
         if (episodes.isNotEmpty()) {
             val sanitizedEpisodes = episodes.map { ep ->
@@ -61,6 +121,10 @@ class PodcastRepository(
                 }
             }
             podcastDao.upsertEpisodes(sanitizedEpisodes)
+            sanitizedEpisodes.forEach { syncPrefs?.markEpisodeChanged(it.guid, now) }
+        }
+        if (podcasts.isNotEmpty() || episodes.isNotEmpty()) {
+            onSyncNeeded?.invoke(true)
         }
     }
 
@@ -236,6 +300,8 @@ class PodcastRepository(
             }
 
             podcastDao.upsertEpisodes(mergedEpisodes)
+            syncPrefs?.markPodcastChanged(subscribedPodcast.collectionId)
+            onSyncNeeded?.invoke(true)
             subscribedPodcast
         }
     }
@@ -243,11 +309,14 @@ class PodcastRepository(
     suspend fun toggleSubscription(podcast: PodcastEntity): Boolean = withContext(Dispatchers.IO) {
         val current = podcastDao.getPodcastById(podcast.collectionId)
         val newSubscribedState = !(current?.isSubscribed ?: podcast.isSubscribed)
+        val now = System.currentTimeMillis()
         val entityToSave = (current ?: podcast).copy(
             isSubscribed = newSubscribedState,
-            addedAt = System.currentTimeMillis()
+            addedAt = now
         )
         podcastDao.upsertPodcast(entityToSave)
+        syncPrefs?.markPodcastChanged(entityToSave.collectionId, now)
+        onSyncNeeded?.invoke(true)
         newSubscribedState
     }
 
@@ -319,20 +388,29 @@ class PodcastRepository(
 
     suspend fun savePlaybackProgress(guid: String, positionMs: Long, durationMs: Long) =
         withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
             podcastDao.updatePlaybackProgress(
                 guid = guid,
                 positionMs = positionMs,
                 durationMs = durationMs,
-                playedAt = System.currentTimeMillis()
+                playedAt = now
             )
+            syncPrefs?.markEpisodeChanged(guid, now)
+            onSyncNeeded?.invoke(false)
         }
 
     suspend fun markEpisodeCompleted(guid: String) = withContext(Dispatchers.IO) {
-        podcastDao.markEpisodeCompleted(guid)
+        val now = System.currentTimeMillis()
+        podcastDao.markEpisodeCompleted(guid, now)
+        syncPrefs?.markEpisodeChanged(guid, now)
+        onSyncNeeded?.invoke(true)
     }
 
     suspend fun setEpisodeCompleted(guid: String, completed: Boolean) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
         podcastDao.setEpisodeCompleted(guid, completed)
+        syncPrefs?.markEpisodeChanged(guid, now)
+        onSyncNeeded?.invoke(true)
     }
 
     /**

@@ -19,6 +19,7 @@ import com.miradio.RadioApp
 import com.miradio.data.model.Station
 import com.miradio.data.model.StationBackup
 import com.miradio.service.RadioService
+import com.miradio.sync.SyncUiState
 import com.miradio.update.UpdateCheckResult
 import com.miradio.update.UpdateInfo
 import com.miradio.update.UpdateUiState
@@ -39,6 +40,9 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     private val podcastRepository = radioApp.podcastRepository
     private val playbackCoordinator = radioApp.playbackCoordinator
     private val updateManager = radioApp.updateManager
+    private val cloudSyncManager = radioApp.cloudSyncManager
+
+    val syncUiState: StateFlow<SyncUiState> = cloudSyncManager.uiState
 
     private val prefs = application.getSharedPreferences(
         RadioService.PREFS_NAME,
@@ -493,6 +497,38 @@ class RadioViewModel(application: Application) : AndroidViewModel(application) {
     fun createInstallIntent(apkFile: File): Intent = updateManager.createInstallIntent(apkFile)
 
     fun createUnknownSourcesSettingsIntent(): Intent = updateManager.createUnknownSourcesSettingsIntent()
+
+    // --- Sincronización en la nube (GitHub Gist) ---
+
+    fun connectCloudSync(
+        token: String,
+        optionalGistId: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = cloudSyncManager.connectAndSync(token, optionalGistId)
+            result.fold(
+                onSuccess = { msg -> onResult(true, msg) },
+                onFailure = { err -> onResult(false, err.localizedMessage ?: "Error al conectar") }
+            )
+        }
+    }
+
+    fun syncCloudNow(onResult: ((Boolean, String) -> Unit)? = null) {
+        viewModelScope.launch {
+            val result = cloudSyncManager.syncNow(reason = "manual")
+            if (onResult != null) {
+                result.fold(
+                    onSuccess = { msg -> onResult(true, msg) },
+                    onFailure = { err -> onResult(false, err.localizedMessage ?: "Error al sincronizar") }
+                )
+            }
+        }
+    }
+
+    fun disconnectCloudSync() {
+        cloudSyncManager.disconnect()
+    }
 
     override fun onCleared() {
         updateCheckJob?.cancel()

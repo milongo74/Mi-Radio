@@ -12,6 +12,9 @@ import com.miradio.podcast.data.remote.ItunesSearchApi
 import com.miradio.podcast.data.remote.RssFeedParser
 import com.miradio.podcast.data.repository.PodcastRepository
 import com.miradio.podcast.player.PlayerController
+import com.miradio.sync.CloudSyncManager
+import com.miradio.sync.GitHubGistClient
+import com.miradio.sync.SyncPreferences
 import com.miradio.update.GitHubUpdateManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,9 +33,30 @@ class RadioApp : Application() {
     val okHttpClient: OkHttpClient
         get() = ApiClient.sharedHttpClient
 
+    // --- Sincronización en la nube (GitHub Gist privado) ---
+    val syncPreferences: SyncPreferences by lazy { SyncPreferences(applicationContext) }
+
+    private val gistClient: GitHubGistClient by lazy { GitHubGistClient(okHttpClient) }
+
+    val cloudSyncManager: CloudSyncManager by lazy {
+        CloudSyncManager(
+            context = applicationContext,
+            syncPrefs = syncPreferences,
+            gistClient = gistClient,
+            radioRepository = repository,
+            podcastRepository = podcastRepository
+        )
+    }
+
     // --- Radio ---
     val database: AppDatabase by lazy { AppDatabase.getDatabase(this) }
-    val repository: RadioRepository by lazy { RadioRepository(database.stationDao()) }
+    val repository: RadioRepository by lazy {
+        RadioRepository(
+            stationDao = database.stationDao(),
+            syncPrefs = syncPreferences,
+            onSyncNeeded = { immediate -> cloudSyncManager.notifyLocalChange(immediate) }
+        )
+    }
 
     // --- Podcasts ---
     val podcastDatabase: PodcastDatabase by lazy { PodcastDatabase.getInstance(this) }
@@ -56,7 +80,9 @@ class RadioApp : Application() {
             podcastDao = podcastDatabase.podcastDao(),
             itunesApi = itunesSearchApi,
             okHttpClient = okHttpClient,
-            rssFeedParser = rssFeedParser
+            rssFeedParser = rssFeedParser,
+            syncPrefs = syncPreferences,
+            onSyncNeeded = { immediate -> cloudSyncManager.notifyLocalChange(immediate) }
         )
     }
 
@@ -103,6 +129,8 @@ class RadioApp : Application() {
                     dao.insertStation(station)
                 }
             }
+            // Sincronizar automáticamente tras asegurar emisoras por defecto
+            cloudSyncManager.triggerAutoSync("app_start")
         }
     }
 }

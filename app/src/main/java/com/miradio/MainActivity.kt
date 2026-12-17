@@ -55,6 +55,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as? RadioApp)?.cloudSyncManager?.triggerAutoSync("activity_start")
+    }
+
+    override fun onStop() {
+        super.onStop()
+        (application as? RadioApp)?.cloudSyncManager?.flushPendingSync()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val coordinator = (application as? RadioApp)?.playbackCoordinator
         val podcastPlayback = podcastViewModel.playbackState.value

@@ -10,4 +10,6 @@
 -keep class com.miradio.data.remote.** { *; }
 # Gson: modelos de actualización automática desde GitHub Releases
 -keep class com.miradio.update.** { *; }
+# Gson: modelos de sincronización en la nube (GitHub Gist)
+-keep class com.miradio.sync.** { *; }
 -keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod

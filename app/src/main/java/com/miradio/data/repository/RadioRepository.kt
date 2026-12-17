@@ -6,9 +6,14 @@ import com.miradio.data.model.DefaultStations
 import com.miradio.data.model.Station
 import com.miradio.data.remote.ApiClient
 import com.miradio.data.remote.StationResponse
+import com.miradio.sync.SyncPreferences
 import kotlinx.coroutines.flow.Flow
 
-class RadioRepository(private val stationDao: StationDao) {
+class RadioRepository(
+    private val stationDao: StationDao,
+    private val syncPrefs: SyncPreferences? = null,
+    private val onSyncNeeded: ((immediate: Boolean) -> Unit)? = null
+) {
 
     companion object {
         private const val TAG = "RadioRepository"
@@ -55,24 +60,48 @@ class RadioRepository(private val stationDao: StationDao) {
 
     suspend fun addStation(station: Station) {
         stationDao.insertStation(station)
+        syncPrefs?.markStationChanged(station.stationuuid)
+        onSyncNeeded?.invoke(true)
     }
 
     suspend fun removeStation(station: Station) {
         stationDao.deleteStation(station)
+        syncPrefs?.markStationDeleted(station)
+        onSyncNeeded?.invoke(true)
     }
 
     suspend fun setFavorite(uuid: String, isFavorite: Boolean) {
         stationDao.setFavorite(uuid, isFavorite)
+        syncPrefs?.markStationChanged(uuid)
+        onSyncNeeded?.invoke(true)
     }
 
     suspend fun getStation(uuid: String): Station? {
         return stationDao.getStationByUuid(uuid)
     }
 
+    suspend fun getAllStationsOnce(): List<Station> {
+        return stationDao.getAllStationsOnce()
+    }
+
+    suspend fun applySyncedStations(toUpsert: List<Station>, toDeleteUuids: List<String>) {
+        toDeleteUuids.forEach { uuid ->
+            stationDao.deleteStationByUuid(uuid)
+        }
+        toUpsert.forEach { station ->
+            stationDao.insertStation(station)
+        }
+    }
+
     suspend fun replaceAll(stations: List<Station>) {
         stationDao.deleteAll()
         val withDefaults = (DefaultStations.stations + stations).distinctBy { it.stationuuid }
-        withDefaults.forEach { stationDao.insertStation(it) }
+        val now = System.currentTimeMillis()
+        withDefaults.forEach {
+            stationDao.insertStation(it)
+            syncPrefs?.markStationChanged(it.stationuuid, now)
+        }
+        onSyncNeeded?.invoke(true)
     }
 
     private fun StationResponse.toStation(): Station {

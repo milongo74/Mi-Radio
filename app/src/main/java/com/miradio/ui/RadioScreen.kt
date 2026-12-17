@@ -11,6 +11,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
@@ -86,6 +89,7 @@ fun RadioScreen(
     val sleepTimerMinutesLeft by radioViewModel.sleepTimerMinutesLeft.collectAsStateWithLifecycle()
     val isDarkMode by radioViewModel.isDarkMode.collectAsStateWithLifecycle()
     val updateUiState by radioViewModel.updateUiState.collectAsStateWithLifecycle()
+    val syncUiState by radioViewModel.syncUiState.collectAsStateWithLifecycle()
 
     // Estados de Podcasts
     val podcastPlaybackState by podcastViewModel.playbackState.collectAsStateWithLifecycle()
@@ -102,6 +106,7 @@ fun RadioScreen(
     var showFullPlayerSheet by rememberSaveable { mutableStateOf(false) }
     var showAddRssDialog by rememberSaveable { mutableStateOf(false) }
     var showSleepTimerDialog by rememberSaveable { mutableStateOf(false) }
+    var showCloudSyncDialog by rememberSaveable { mutableStateOf(false) }
     var showImportConfirm by remember { mutableStateOf(false) }
     var pendingImportJson by remember { mutableStateOf<String?>(null) }
 
@@ -259,6 +264,18 @@ fun RadioScreen(
                             )
                         }
 
+                        if (syncUiState.isSyncing) {
+                            IconButton(
+                                onClick = { showCloudSyncDialog = true },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                        }
+
                         GoogleCastButton(isDarkMode = isDarkMode)
 
                         BackupMenu(
@@ -270,6 +287,9 @@ fun RadioScreen(
                                 podcastViewModel.clearAddRssError()
                                 showAddRssDialog = true
                             },
+                            isCloudSyncConfigured = syncUiState.isConfigured,
+                            isCloudSyncing = syncUiState.isSyncing,
+                            onOpenCloudSync = { showCloudSyncDialog = true },
                             onExport = { exportLauncher.launch("mi_radio_backup.json") },
                             onImport = {
                                 importLauncher.launch(
@@ -544,6 +564,27 @@ fun RadioScreen(
         )
     }
 
+    if (showCloudSyncDialog) {
+        CloudSyncDialog(
+            syncState = syncUiState,
+            onConnect = { token, gistId ->
+                radioViewModel.connectCloudSync(token, gistId) { ok, msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            },
+            onSyncNow = {
+                radioViewModel.syncCloudNow { ok, msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDisconnect = {
+                radioViewModel.disconnectCloudSync()
+                Toast.makeText(context, "Sincronización desconectada", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showCloudSyncDialog = false }
+        )
+    }
+
     UpdateDialog(
         state = updateUiState,
         onDownloadAndInstall = { info ->
@@ -586,6 +627,9 @@ private fun BackupMenu(
     sleepTimerMinutesLeft: Int?,
     onOpenSleepTimer: () -> Unit,
     onAddRss: () -> Unit,
+    isCloudSyncConfigured: Boolean,
+    isCloudSyncing: Boolean,
+    onOpenCloudSync: () -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
     onCheckUpdates: () -> Unit
@@ -632,6 +676,31 @@ private fun BackupMenu(
                 onClick = {
                     expanded = false
                     onAddRss()
+                }
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = {
+                    val label = when {
+                        isCloudSyncing -> "Sincronizando nube..."
+                        isCloudSyncConfigured -> "Sincronización nube (Activa)"
+                        else -> "Sincronización en la nube"
+                    }
+                    Text(label)
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = when {
+                            isCloudSyncing -> Icons.Default.CloudSync
+                            isCloudSyncConfigured -> Icons.Default.CloudDone
+                            else -> Icons.Default.CloudOff
+                        },
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onOpenCloudSync()
                 }
             )
             DropdownMenuItem(

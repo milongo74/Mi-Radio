@@ -17,6 +17,9 @@ interface PodcastDao {
     @Query("SELECT * FROM podcasts WHERE isSubscribed = 1")
     suspend fun getAllSubscribedPodcastsOnce(): List<PodcastEntity>
 
+    @Query("SELECT * FROM podcasts")
+    suspend fun getAllPodcastsOnce(): List<PodcastEntity>
+
     @Query("SELECT * FROM podcasts WHERE collectionId = :podcastId LIMIT 1")
     suspend fun getPodcastById(podcastId: Long): PodcastEntity?
 
@@ -81,6 +84,33 @@ interface PodcastDao {
 
     @Query("SELECT * FROM episodes WHERE lastPlayedAt IS NOT NULL OR lastPlayedPositionMs > 0")
     suspend fun getAllPlayedEpisodesOnce(): List<EpisodeEntity>
+
+    @Query("SELECT * FROM episodes WHERE isCompleted = 1 OR lastPlayedAt IS NOT NULL OR lastPlayedPositionMs > 0")
+    suspend fun getAllSyncedEpisodesOnce(): List<EpisodeEntity>
+
+    @Query("SELECT * FROM episodes WHERE guid IN (:guids)")
+    suspend fun getEpisodesByGuids(guids: List<String>): List<EpisodeEntity>
+
+    @Query("SELECT COUNT(*) FROM episodes WHERE podcastId = :podcastId")
+    suspend fun getEpisodeCountForPodcast(podcastId: Long): Int
+
+    @Query(
+        """
+        UPDATE episodes
+        SET lastPlayedPositionMs = :positionMs,
+            durationMs = CASE WHEN :durationMs > 0 THEN :durationMs ELSE durationMs END,
+            lastPlayedAt = :lastPlayedAt,
+            isCompleted = :isCompleted
+        WHERE guid = :guid
+        """
+    )
+    suspend fun updateEpisodeSyncState(
+        guid: String,
+        positionMs: Long,
+        durationMs: Long,
+        lastPlayedAt: Long?,
+        isCompleted: Boolean
+    )
 
     @Query(
         """

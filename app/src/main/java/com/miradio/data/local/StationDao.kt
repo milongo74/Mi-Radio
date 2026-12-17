@@ -10,6 +10,9 @@ interface StationDao {
     @Query("SELECT * FROM stations ORDER BY isFavorite DESC, name ASC")
     fun getAllStations(): Flow<List<Station>>
 
+    @Query("SELECT * FROM stations ORDER BY isFavorite DESC, name ASC")
+    suspend fun getAllStationsOnce(): List<Station>
+
     @Query("UPDATE stations SET isFavorite = :isFavorite WHERE stationuuid = :uuid")
     suspend fun setFavorite(uuid: String, isFavorite: Boolean)
 
@@ -21,6 +24,9 @@ interface StationDao {
 
     @Delete
     suspend fun deleteStation(station: Station)
+
+    @Query("DELETE FROM stations WHERE stationuuid = :uuid")
+    suspend fun deleteStationByUuid(uuid: String)
 
     @Query("SELECT COUNT(*) FROM stations")
     suspend fun getStationCount(): Int
