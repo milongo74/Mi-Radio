@@ -8,6 +8,9 @@
 
 # Gson + Retrofit: StationResponse (respuesta JSON) y la interfaz de radio-browser
 -keep class com.miradio.data.remote.** { *; }
+# Gson + Retrofit: iTunes Search API y entidades de podcasts en backups JSON
+-keep class com.miradio.podcast.data.remote.** { *; }
+-keep class com.miradio.podcast.data.local.** { *; }
 # Gson: modelos de actualización automática desde GitHub Releases
 -keep class com.miradio.update.** { *; }
 # Gson: modelos de sincronización en la nube (GitHub Gist)
