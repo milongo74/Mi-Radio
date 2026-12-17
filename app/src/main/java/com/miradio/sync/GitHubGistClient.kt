@@ -2,7 +2,6 @@ package com.miradio.sync
 
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
-import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -52,8 +51,7 @@ class GitHubGistClient(
             okHttpClient.newCall(request).execute().use { response ->
                 checkHttpResponse(response.code, response.message)
                 val body = response.body?.string().orEmpty()
-                val type = object : TypeToken<List<GistDto>>() {}.type
-                val gists: List<GistDto> = gson.fromJson(body, type) ?: emptyList()
+                val gists = gson.fromJson(body, Array<GistDto>::class.java)?.toList().orEmpty()
 
                 val match = gists.firstOrNull { gist ->
                     gist.files?.containsKey(SYNC_FILENAME) == true ||

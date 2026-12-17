@@ -12,4 +12,6 @@
 -keep class com.miradio.update.** { *; }
 # Gson: modelos de sincronización en la nube (GitHub Gist)
 -keep class com.miradio.sync.** { *; }
+-keep class com.google.gson.reflect.TypeToken { *; }
+-keep class * extends com.google.gson.reflect.TypeToken
 -keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod
