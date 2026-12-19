@@ -1,5 +1,6 @@
 package com.miradio.podcast.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -18,7 +19,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Downloading
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.PauseCircleFilled
 import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material3.Card
@@ -54,9 +55,13 @@ fun PodcastRowItem(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
         )
     ) {
         Row(
@@ -70,8 +75,8 @@ fun PodcastRowItem(
                 contentDescription = podcast.collectionName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(68.dp)
+                    .clip(RoundedCornerShape(12.dp))
             )
 
             Spacer(modifier = Modifier.width(14.dp))
@@ -87,7 +92,7 @@ fun PodcastRowItem(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = podcast.artistName,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -95,7 +100,7 @@ fun PodcastRowItem(
                 if (podcast.primaryGenreName.isNotBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
@@ -108,7 +113,10 @@ fun PodcastRowItem(
                 }
             }
 
-            IconButton(onClick = onToggleFavorite) {
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(48.dp)
+            ) {
                 Icon(
                     imageVector = if (podcast.isSubscribed) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                     contentDescription = if (podcast.isSubscribed) "Quitar de favoritos" else "Añadir a favoritos",
@@ -138,12 +146,20 @@ fun EpisodeRowItem(
                 onClick = onPlayClick,
                 onLongClick = onToggleCompletedClick
             ),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isCurrentEpisode) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
             } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
+        ),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isCurrentEpisode) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
             }
         )
     ) {
@@ -160,7 +176,7 @@ fun EpisodeRowItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(3.dp))
             }
 
             Row(
@@ -177,42 +193,82 @@ fun EpisodeRowItem(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (episode.pubDate.isNotBlank()) {
-                            Text(
-                                text = episode.pubDate,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    val dateDuration = buildString {
+                        if (episode.pubDate.isNotBlank()) append(episode.pubDate)
                         if (episode.duration.isNotBlank()) {
-                            Text(
-                                text = " • ${episode.duration}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (isNotEmpty()) append(" • ")
+                            append(episode.duration)
                         }
-                        if (episode.isDownloaded) {
-                            Text(
-                                text = " • Offline",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        if (episode.isCompleted) {
-                            Text(
-                                text = " • Escuchado",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                    }
+                    if (dateDuration.isNotBlank()) {
+                        Text(
+                            text = dateDuration,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (episode.isDownloaded || episode.isCompleted) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (episode.isDownloaded) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DownloadDone,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "Offline",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+                                    }
+                                }
+                            }
+                            if (episode.isCompleted) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "Escuchado",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onDownloadClick) {
+                    IconButton(
+                        onClick = onDownloadClick,
+                        modifier = Modifier.size(44.dp)
+                    ) {
                         when (episode.downloadStatus) {
                             DownloadStatus.DOWNLOADING -> {
                                 CircularProgressIndicator(
@@ -224,7 +280,7 @@ fun EpisodeRowItem(
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Descargado (Tocar para borrar)",
-                                    tint = MaterialTheme.colorScheme.primary
+                                    tint = MaterialTheme.colorScheme.tertiary
                                 )
                             }
                             else -> {
@@ -237,7 +293,10 @@ fun EpisodeRowItem(
                         }
                     }
 
-                    IconButton(onClick = onPlayClick) {
+                    IconButton(
+                        onClick = onPlayClick,
+                        modifier = Modifier.size(48.dp)
+                    ) {
                         Icon(
                             imageVector = if (isCurrentEpisode && isPlaying) {
                                 Icons.Default.PauseCircleFilled
@@ -272,10 +331,10 @@ fun EpisodeRowItem(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
+                        .clip(RoundedCornerShape(2.dp)),
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 )
             }
         }
     }
 }
-

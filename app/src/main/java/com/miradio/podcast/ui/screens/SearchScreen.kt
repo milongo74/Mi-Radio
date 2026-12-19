@@ -4,13 +4,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -18,8 +18,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +47,7 @@ fun SearchScreen(
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
-    val quickTopics = listOf("Tecnología", "Historia", "Ciencia", "Noticias", "Cine")
+    val quickTopics = listOf("Tecnología", "Historia", "Ciencia", "Noticias", "Cine", "Humor", "Economía")
 
     Column(
         modifier = modifier
@@ -62,7 +62,7 @@ fun SearchScreen(
             modifier = Modifier.fillMaxWidth(),
             placeholder = { Text("Buscar podcasts en iTunes...") },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Default.Search,
@@ -88,19 +88,21 @@ fun SearchScreen(
             )
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        Row(
+        LazyRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            quickTopics.forEach { topic ->
-                AssistChip(
+            items(quickTopics) { topic ->
+                val isSelected = searchState.query.equals(topic, ignoreCase = true)
+                FilterChip(
+                    selected = isSelected,
                     onClick = {
                         focusManager.clearFocus()
                         onQuickCategorySelect(topic)
                     },
-                    label = { Text(topic, style = MaterialTheme.typography.labelSmall) }
+                    label = { Text(topic, style = MaterialTheme.typography.labelMedium) }
                 )
             }
         }
@@ -135,7 +137,7 @@ fun SearchScreen(
             else -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(vertical = 8.dp),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(
@@ -153,4 +155,3 @@ fun SearchScreen(
         }
     }
 }
-

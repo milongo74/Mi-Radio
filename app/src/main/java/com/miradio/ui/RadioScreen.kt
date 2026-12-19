@@ -4,11 +4,17 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.CloudDone
@@ -17,6 +23,8 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MoreVert
@@ -24,12 +32,18 @@ import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.outlined.Bookmarks
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -80,6 +94,7 @@ fun RadioScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isWideScreen = LocalConfiguration.current.screenWidthDp >= 600
 
     // Estados de Radio
     val radioCurrentStation by radioViewModel.currentStation.collectAsStateWithLifecycle()
@@ -218,6 +233,9 @@ fun RadioScreen(
         topBar = {
             Column {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
                     title = {
                         val headerTitle = when {
                             currentMode == MainMode.PODCASTS && podcastSubTab == 3 ->
@@ -249,18 +267,15 @@ fun RadioScreen(
                         if (sleepTimerMinutesLeft != null) {
                             AssistChip(
                                 onClick = { showSleepTimerDialog = true },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Bedtime,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
                                 label = { Text("${sleepTimerMinutesLeft}m") },
                                 modifier = Modifier.padding(end = 4.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { radioViewModel.toggleDarkMode() },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                contentDescription = if (isDarkMode) "Cambiar a modo claro" else "Cambiar a modo oscuro"
                             )
                         }
 
@@ -301,17 +316,16 @@ fun RadioScreen(
                     }
                 )
 
-                // Fila dedicada a todo el ancho para alternar cómodamente entre Radio y Podcasts en el coche (U1)
+                // Fila dedicada a todo el ancho para alternar cómodamente entre Radio y Podcasts (móvil y coche)
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     SingleChoiceSegmentedButtonRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .height(48.dp)
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .height(if (isWideScreen) 48.dp else 44.dp)
                     ) {
                         SegmentedButton(
                             selected = currentMode == MainMode.RADIO,
@@ -322,11 +336,11 @@ fun RadioScreen(
                                 Icon(
                                     imageVector = Icons.Default.Radio,
                                     contentDescription = null,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         ) {
-                            Text("Radio", fontWeight = FontWeight.Bold)
+                            Text("Radio", fontWeight = FontWeight.SemiBold)
                         }
                         SegmentedButton(
                             selected = currentMode == MainMode.PODCASTS,
@@ -337,11 +351,11 @@ fun RadioScreen(
                                 Icon(
                                     imageVector = Icons.Default.RssFeed,
                                     contentDescription = null,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         ) {
-                            Text("Podcasts", fontWeight = FontWeight.Bold)
+                            Text("Podcasts", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -359,83 +373,199 @@ fun RadioScreen(
             }
         },
         bottomBar = {
-            Column {
-                // Mini-reproductor inteligente unificado (M4, U3, U4):
-                // - Si un podcast está sonando, o si estamos en la pestaña Podcasts con un episodio cargado y la radio no suena -> MiniPlayerBar
-                // - En caso contrario (p. ej. al volver a la pestaña Radio con el podcast en pausa), muestra RadioPlayerBar lista para darle a Play
+            Column(modifier = Modifier.navigationBarsPadding()) {
+                // Mini-reproductor flotante unificado con transición suave
                 val showPodcastPlayer = podcastPlaybackState.currentEpisode != null &&
                     (podcastPlaybackState.isPlaying || (currentMode == MainMode.PODCASTS && !radioIsPlaying))
-
-                if (showPodcastPlayer) {
-                    MiniPlayerBar(
-                        playbackState = podcastPlaybackState,
-                        onExpandClick = { showFullPlayerSheet = true },
-                        onPlayPauseClick = { podcastViewModel.togglePlayPause() },
-                        onSkipBackwardClick = { podcastViewModel.skipBackward() },
-                        onSkipForwardClick = { podcastViewModel.skipForward() }
-                    )
-                } else if (radioCurrentStation != null) {
-                    RadioPlayerBar(
-                        station = radioCurrentStation!!,
-                        isPlaying = radioIsPlaying,
-                        isLoading = radioIsLoading,
-                        errorMessage = radioError,
-                        onPrevious = { radioViewModel.playPreviousStation() },
-                        onTogglePlayPause = { radioViewModel.togglePlayPause() },
-                        onNext = { radioViewModel.playNextStation() }
-                    )
+                val activeDockType = when {
+                    showPodcastPlayer -> 1
+                    radioCurrentStation != null -> 2
+                    else -> 0
                 }
 
-                // Barra de navegación inferior dinámica según el modo seleccionado (Opción B)
-                NavigationBar {
-                    if (currentMode == MainMode.RADIO) {
-                        NavigationBarItem(
-                            selected = radioSubTab == 0,
-                            onClick = { radioSubTab = 0 },
-                            icon = { Icon(Icons.Default.Home, contentDescription = "Mis emisoras") },
-                            label = { Text("Mis emisoras") }
+                AnimatedContent(
+                    targetState = activeDockType,
+                    transitionSpec = {
+                        fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+                    },
+                    label = "mini_player_dock"
+                ) { dockType ->
+                    when (dockType) {
+                        1 -> MiniPlayerBar(
+                            playbackState = podcastPlaybackState,
+                            onExpandClick = { showFullPlayerSheet = true },
+                            onPlayPauseClick = { podcastViewModel.togglePlayPause() },
+                            onSkipBackwardClick = { podcastViewModel.skipBackward() },
+                            onSkipForwardClick = { podcastViewModel.skipForward() }
                         )
-                        NavigationBarItem(
-                            selected = radioSubTab == 1,
-                            onClick = { radioSubTab = 1 },
-                            icon = { Icon(Icons.Default.Search, contentDescription = "Buscar emisoras") },
-                            label = { Text("Buscar") }
-                        )
-                    } else {
-                        NavigationBarItem(
-                            selected = podcastSubTab == 0,
-                            onClick = { podcastSubTab = 0 },
-                            icon = { Icon(Icons.Default.Bookmarks, contentDescription = "Favoritos") },
-                            label = { Text("Favoritos") }
-                        )
-                        NavigationBarItem(
-                            selected = podcastSubTab == 1,
-                            onClick = { podcastSubTab = 1 },
-                            icon = { Icon(Icons.Default.Explore, contentDescription = "Explorar") },
-                            label = { Text("Explorar") }
-                        )
-                        NavigationBarItem(
-                            selected = podcastSubTab == 2,
-                            onClick = { podcastSubTab = 2 },
-                            icon = { Icon(Icons.Default.Download, contentDescription = "Offline") },
-                            label = { Text("Offline") }
-                        )
+                        2 -> radioCurrentStation?.let { station ->
+                            RadioPlayerBar(
+                                station = station,
+                                isPlaying = radioIsPlaying,
+                                isLoading = radioIsLoading,
+                                errorMessage = radioError,
+                                onPrevious = { radioViewModel.playPreviousStation() },
+                                onTogglePlayPause = { radioViewModel.togglePlayPause() },
+                                onNext = { radioViewModel.playNextStation() }
+                            )
+                        }
+                        else -> Unit
+                    }
+                }
+
+                // En pantallas compactas (móvil vertical) usamos NavigationBar; en anchas/coche usamos NavigationRail
+                if (!isWideScreen) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        tonalElevation = 0.dp
+                    ) {
+                        if (currentMode == MainMode.RADIO) {
+                            NavigationBarItem(
+                                selected = radioSubTab == 0,
+                                onClick = { radioSubTab = 0 },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (radioSubTab == 0) Icons.Filled.Home else Icons.Outlined.Home,
+                                        contentDescription = "Mis emisoras"
+                                    )
+                                },
+                                label = { Text("Mis emisoras") }
+                            )
+                            NavigationBarItem(
+                                selected = radioSubTab == 1,
+                                onClick = { radioSubTab = 1 },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (radioSubTab == 1) Icons.Filled.Search else Icons.Outlined.Search,
+                                        contentDescription = "Buscar emisoras"
+                                    )
+                                },
+                                label = { Text("Buscar") }
+                            )
+                        } else {
+                            NavigationBarItem(
+                                selected = podcastSubTab == 0,
+                                onClick = { podcastSubTab = 0 },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (podcastSubTab == 0) Icons.Filled.Bookmarks else Icons.Outlined.Bookmarks,
+                                        contentDescription = "Favoritos"
+                                    )
+                                },
+                                label = { Text("Favoritos") }
+                            )
+                            NavigationBarItem(
+                                selected = podcastSubTab == 1,
+                                onClick = { podcastSubTab = 1 },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (podcastSubTab == 1) Icons.Filled.Explore else Icons.Outlined.Explore,
+                                        contentDescription = "Explorar"
+                                    )
+                                },
+                                label = { Text("Explorar") }
+                            )
+                            NavigationBarItem(
+                                selected = podcastSubTab == 2,
+                                onClick = { podcastSubTab = 2 },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (podcastSubTab == 2) Icons.Filled.Download else Icons.Outlined.Download,
+                                        contentDescription = "Offline"
+                                    )
+                                },
+                                label = { Text("Offline") }
+                            )
+                        }
                     }
                 }
             }
         }
     ) { paddingValues ->
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            if (currentMode == MainMode.RADIO) {
-                when (radioSubTab) {
-                    0 -> RadioHomeScreen(radioViewModel)
-                    1 -> RadioSearchScreen(radioViewModel)
+            if (isWideScreen) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                ) {
+                    if (currentMode == MainMode.RADIO) {
+                        NavigationRailItem(
+                            selected = radioSubTab == 0,
+                            onClick = { radioSubTab = 0 },
+                            icon = {
+                                Icon(
+                                    imageVector = if (radioSubTab == 0) Icons.Filled.Home else Icons.Outlined.Home,
+                                    contentDescription = "Mis emisoras"
+                                )
+                            },
+                            label = { Text("Emisoras") }
+                        )
+                        NavigationRailItem(
+                            selected = radioSubTab == 1,
+                            onClick = { radioSubTab = 1 },
+                            icon = {
+                                Icon(
+                                    imageVector = if (radioSubTab == 1) Icons.Filled.Search else Icons.Outlined.Search,
+                                    contentDescription = "Buscar"
+                                )
+                            },
+                            label = { Text("Buscar") }
+                        )
+                    } else {
+                        NavigationRailItem(
+                            selected = podcastSubTab == 0,
+                            onClick = { podcastSubTab = 0 },
+                            icon = {
+                                Icon(
+                                    imageVector = if (podcastSubTab == 0) Icons.Filled.Bookmarks else Icons.Outlined.Bookmarks,
+                                    contentDescription = "Favoritos"
+                                )
+                            },
+                            label = { Text("Favoritos") }
+                        )
+                        NavigationRailItem(
+                            selected = podcastSubTab == 1,
+                            onClick = { podcastSubTab = 1 },
+                            icon = {
+                                Icon(
+                                    imageVector = if (podcastSubTab == 1) Icons.Filled.Explore else Icons.Outlined.Explore,
+                                    contentDescription = "Explorar"
+                                )
+                            },
+                            label = { Text("Explorar") }
+                        )
+                        NavigationRailItem(
+                            selected = podcastSubTab == 2,
+                            onClick = { podcastSubTab = 2 },
+                            icon = {
+                                Icon(
+                                    imageVector = if (podcastSubTab == 2) Icons.Filled.Download else Icons.Outlined.Download,
+                                    contentDescription = "Offline"
+                                )
+                            },
+                            label = { Text("Offline") }
+                        )
+                    }
                 }
-            } else {
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                if (currentMode == MainMode.RADIO) {
+                    when (radioSubTab) {
+                        0 -> RadioHomeScreen(
+                            viewModel = radioViewModel,
+                            onNavigateToSearch = { radioSubTab = 1 }
+                        )
+                        1 -> RadioSearchScreen(radioViewModel)
+                    }
+                } else {
                 when (podcastSubTab) {
                     0 -> FavoritesScreen(
                         subscribedPodcasts = subscribedPodcasts,
@@ -487,6 +617,7 @@ fun RadioScreen(
                     )
                 }
             }
+            }
         }
     }
 
@@ -523,7 +654,9 @@ fun RadioScreen(
             onSkipForwardClick = podcastViewModel::skipForward,
             onCycleSpeedClick = podcastViewModel::cyclePlaybackSpeed,
             onCastVolumeChange = podcastViewModel::setCastVolume,
-            onToggleCastMute = podcastViewModel::toggleCastMute
+            onToggleCastMute = podcastViewModel::toggleCastMute,
+            sleepTimerMinutesLeft = sleepTimerMinutesLeft,
+            onOpenSleepTimer = { showSleepTimerDialog = true }
         )
     }
 
@@ -666,6 +799,12 @@ private fun BackupMenu(
                     }
                     Text(label)
                 },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Bedtime,
+                        contentDescription = null
+                    )
+                },
                 onClick = {
                     expanded = false
                     onOpenSleepTimer()
@@ -673,6 +812,12 @@ private fun BackupMenu(
             )
             DropdownMenuItem(
                 text = { Text("Añadir podcast por RSS") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.RssFeed,
+                        contentDescription = null
+                    )
+                },
                 onClick = {
                     expanded = false
                     onAddRss()
@@ -705,6 +850,12 @@ private fun BackupMenu(
             )
             DropdownMenuItem(
                 text = { Text("Exportar backup") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.FileUpload,
+                        contentDescription = null
+                    )
+                },
                 onClick = {
                     expanded = false
                     onExport()
@@ -712,6 +863,12 @@ private fun BackupMenu(
             )
             DropdownMenuItem(
                 text = { Text("Importar backup") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.FileDownload,
+                        contentDescription = null
+                    )
+                },
                 onClick = {
                     expanded = false
                     onImport()

@@ -18,8 +18,8 @@ android {
         applicationId = "com.miradio"
         minSdk = 24
         targetSdk = if (isCarBuild) carTargetSdkValue else 34
-        versionCode = 5
-        versionName = if (isCarBuild) "1.1.2-coche" else "1.1.2"
+        versionCode = 6
+        versionName = if (isCarBuild) "1.2.0-coche" else "1.2.0"
 
         buildConfigField("boolean", "IS_CAR_BUILD", isCarBuild.toString())
         buildConfigField("int", "CAR_TARGET_SDK", carTargetSdkValue.toString())
